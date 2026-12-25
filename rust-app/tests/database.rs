@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use ez_track::Error;
 use ez_track::config::DbConfig;
 use ez_track::db::Db;
-use ez_track::model::{DayChange, DayEntry, Mode, NewTrip, Trip, TripDetails};
+use ez_track::model::{DayChange, DayEntry, Mode, NewTrip, PeriodDetails, Trip, TripDetails};
 use ez_track::store::{Backend, Reply, Request};
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 
@@ -101,6 +101,16 @@ fn entries(trips: &[Trip]) -> Vec<DayEntry> {
             details: t.details.clone(),
         })
         .collect()
+}
+
+fn period(start: &str, label: Option<String>) -> PeriodDetails {
+    PeriodDetails {
+        start: d(start),
+        end: None,
+        reset_day: 3,
+        threshold: 122.into(),
+        label,
+    }
 }
 
 fn added(details: TripDetails) -> DayEntry {
@@ -382,7 +392,7 @@ async fn periods_close_the_active_one_and_never_overlap() {
     )
     .await;
     let label = Some(" Adult ".to_string());
-    t.db.add_period(d("2026-12-03"), 3, 122.into(), label.clone())
+    t.db.add_period(&period("2026-12-03", label.clone()))
         .await
         .unwrap();
 
@@ -396,19 +406,19 @@ async fn periods_close_the_active_one_and_never_overlap() {
     // Refused changes leave both periods as they were.
     for start in ["2026-12-03", "2025-01-01"] {
         assert!(matches!(
-            t.db.add_period(d(start), 3, 122.into(), None).await,
+            t.db.add_period(&period(start, None)).await,
             Err(Error::Invalid(_))
         ));
     }
     let mut stretched = periods[0].details.clone();
     stretched.end = Some(d("2026-12-03"));
     assert!(matches!(
-        t.db.update_period(periods[0].id, &stretched).await,
+        t.db.update_period(&periods[0], &stretched).await,
         Err(Error::Invalid(_))
     ));
     stretched.end = None;
     assert!(matches!(
-        t.db.update_period(periods[0].id, &stretched).await,
+        t.db.update_period(&periods[0], &stretched).await,
         Err(Error::Invalid(_))
     ));
     assert_eq!(t.db.periods().await.unwrap(), periods);
@@ -416,8 +426,11 @@ async fn periods_close_the_active_one_and_never_overlap() {
     let mut edited = periods[1].details.clone();
     edited.reset_day = 15;
     edited.label = None;
-    t.db.update_period(periods[1].id, &edited).await.unwrap();
+    t.db.update_period(&periods[1], &edited).await.unwrap();
     assert_eq!(t.db.periods().await.unwrap()[1].details, edited);
+    // `periods` is now out of date.
+    let stale = t.db.update_period(&periods[1], &edited).await;
+    assert!(matches!(stale, Err(Error::Conflict)));
     t.drop().await;
 }
 

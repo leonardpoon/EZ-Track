@@ -1,7 +1,10 @@
 //! Drives the real window without a screen or a database: the test plays the
 //! part of the database thread. Set EZTRACK_SHOTS to a folder to save pictures.
 
-use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 use chrono::NaiveDate;
 use eframe::egui::{Key, Modifiers, accesskit::Role};
@@ -52,7 +55,7 @@ fn sample() -> Data {
         threshold: 122.into(),
         label: None,
     };
-    Data::new(trips, &[Period { id: 1, details }])
+    Data::new(trips, vec![Period { id: 1, details }])
 }
 
 /// Drawing pictures from several tests at once crashes some graphics drivers.
@@ -425,6 +428,119 @@ fn a_day_can_be_repeated_onto_several_dates() {
         data: Ok(sample()),
     });
     assert!(w.sees("0 trips across 0 days"));
+}
+
+#[test]
+fn a_period_can_be_added_and_edited() {
+    let mut w = Window::open();
+    w.click("Concession periods");
+    w.type_in("Start date", "10-01-2027");
+    assert!(w.sees("3 Jan to 2 Feb 2027, keeps its $122.00 target"));
+    assert!(w.sees("First new cycle: 3 Feb to 2 Mar 2027"));
+    w.type_in("Label (optional)", "Cheaper pass");
+    w.shot("periods-new");
+    w.click("Add period");
+    match w.requests.try_recv() {
+        Ok(Request::AddPeriod(p)) => {
+            assert_eq!((p.start, p.reset_day), (d("2027-01-10"), 3));
+            assert_eq!(p.label.as_deref(), Some("Cheaper pass"));
+        }
+        _ => panic!("no new period was requested"),
+    }
+    let refused = Error::Invalid("This overlaps another period.".into());
+    w.reply(Reply::Saved {
+        result: Err(refused),
+        data: Ok(sample()),
+    });
+    assert!(w.sees("This overlaps another period."));
+
+    w.click("Edit");
+    assert!(w.sees("Discard your changes?"));
+    w.click("Discard changes");
+    assert!(w.sees("Edit period"));
+    w.type_in("End date (blank means active)", "31-01-2026");
+    w.click("Save changes");
+    assert!(w.sees("The end date cannot be before the start date."));
+    assert!(w.requests.try_recv().is_err());
+    w.click("Cancel");
+    assert!(w.sees("New period"));
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl eframe::egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn an_excel_file_can_be_dropped_and_imported() {
+    let mut w = Window::open();
+    w.click("Import and export");
+    let path = common::sample_workbook("ui");
+    w.h.input_mut()
+        .dropped_files
+        .push(Arc::new(Dropped(path.clone())));
+    w.h.step();
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        w.h.step();
+        if w.sees("Preview of") {
+            break;
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+    w.h.run();
+    // Clementi to Dover on the 23rd is in the sample data already.
+    assert!(w.sees("Leave out 1 trip you already saved"));
+    assert!(w.sees("Ready: 2 trips. Skipped: 3 rows."));
+    w.h.get_by_label("Show skipped rows").click();
+    w.h.run();
+    assert!(w.sees("Dec 2026, row 7"));
+    w.shot("import");
+    w.click("Import 2 trips");
+    let Ok(Request::InsertTrips(trips)) = w.requests.try_recv() else {
+        panic!("no import")
+    };
+    assert_eq!(
+        trips
+            .iter()
+            .map(|t| t.details.from.as_str())
+            .collect::<Vec<_>>(),
+        ["Dover", "Siglap"]
+    );
+    w.reply(Reply::Saved {
+        result: Ok(()),
+        data: Ok(sample()),
+    });
+    assert!(!w.sees("Preview of"));
+}
+
+#[test]
+fn export_counts_months_by_cycle_and_years_by_date() {
+    let mut w = Window::open();
+    w.click("Import and export");
+    for month in ["November", "December"] {
+        w.h.get_by_role_and_label(Role::CheckBox, month).click();
+        w.h.run();
+    }
+    assert!(w.sees("2 months · 60 trips"));
+    w.shot("export");
+    w.h.get_by_role_and_label(Role::CheckBox, "November")
+        .click();
+    w.h.run();
+    assert!(w.sees("1 month · 55 trips"));
+    w.click("Years");
+    w.click("2026 · 60 trips");
+    assert!(w.sees("1 year · 60 trips"));
+    w.click("All time");
+    assert!(w.sees("All time · 60 trips"));
 }
 
 #[test]

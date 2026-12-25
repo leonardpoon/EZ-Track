@@ -94,7 +94,7 @@ impl TripForm {
         };
         let checked = details
             .validated()
-            .and_then(|details| match parse_fare(&self.fare) {
+            .and_then(|details| match parse_money(&self.fare) {
                 Some(fare) => TripDetails { fare, ..details }.validated(),
                 None => Err(crate::Error::Invalid(
                     "Enter the fare, for example 1.19.".into(),
@@ -279,7 +279,7 @@ impl TripForm {
         self.mode != details.mode
             || self.from.trim() != details.from.trim()
             || self.to.trim() != details.to.trim()
-            || parse_fare(&self.fare) != Some(details.fare)
+            || parse_money(&self.fare) != Some(details.fare)
     }
 
     pub fn focus_from(&mut self) {
@@ -287,7 +287,7 @@ impl TripForm {
     }
 }
 
-fn parse_fare(text: &str) -> Option<Decimal> {
+pub fn parse_money(text: &str) -> Option<Decimal> {
     text.trim().trim_start_matches('$').trim().parse().ok()
 }
 

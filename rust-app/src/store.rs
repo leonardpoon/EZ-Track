@@ -12,7 +12,7 @@ use crate::config::DbConfig;
 use crate::cycles::CycleCalendar;
 use crate::db::Db;
 use crate::error::{Error, Result};
-use crate::model::{DayChange, DayEntry, Trip, TripDetails};
+use crate::model::{DayChange, DayEntry, NewTrip, Period, PeriodDetails, Trip, TripDetails};
 use crate::places::Places;
 use crate::summary::{CycleSummary, history};
 
@@ -27,6 +27,8 @@ pub struct DayTotal {
 pub struct Data {
     /// In (date, id) order.
     pub trips: Vec<Trip>,
+    /// Oldest first.
+    pub periods: Vec<Period>,
     pub calendar: CycleCalendar,
     pub places: Places,
     /// Days that have trips, newest first.
@@ -36,7 +38,7 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn new(trips: Vec<Trip>, periods: &[crate::model::Period]) -> Data {
+    pub fn new(trips: Vec<Trip>, periods: Vec<Period>) -> Data {
         let mut days: Vec<DayTotal> = Vec::new();
         for trip in trips.iter().rev() {
             if days.last().is_none_or(|d| d.date != trip.date) {
@@ -50,9 +52,10 @@ impl Data {
             day.trips += 1;
             day.spent += trip.details.fare;
         }
-        let calendar = CycleCalendar::new(periods);
+        let calendar = CycleCalendar::new(&periods);
         Data {
             history: history(&trips, &calendar),
+            periods,
             calendar,
             places: Places::new(&trips),
             days,
@@ -112,6 +115,12 @@ pub enum Request {
     },
     DeleteTrip {
         original: Trip,
+    },
+    InsertTrips(Vec<NewTrip>),
+    AddPeriod(PeriodDetails),
+    UpdatePeriod {
+        original: Period,
+        details: PeriodDetails,
     },
 }
 
@@ -188,6 +197,11 @@ impl Worker {
                 details,
             } => db.update_trip(&original, date, &details).await,
             Request::DeleteTrip { original } => db.delete_trip(&original).await,
+            Request::InsertTrips(trips) => db.insert_trips(&trips).await.map(|_| ()),
+            Request::AddPeriod(details) => db.add_period(&details).await,
+            Request::UpdatePeriod { original, details } => {
+                db.update_period(&original, &details).await
+            }
         }
     }
 
@@ -206,6 +220,6 @@ impl Worker {
 
     async fn load(&mut self) -> Result<Data> {
         let db = self.db().await?;
-        Ok(Data::new(db.trips().await?, &db.periods().await?))
+        Ok(Data::new(db.trips().await?, db.periods().await?))
     }
 }

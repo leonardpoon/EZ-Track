@@ -273,21 +273,14 @@ impl Db {
     }
 
     /// Adds an active period and closes the current one on the day before.
-    pub async fn add_period(
-        &self,
-        start: NaiveDate,
-        reset_day: u32,
-        threshold: Decimal,
-        label: Option<String>,
-    ) -> Result<()> {
+    /// `new.end` is ignored: a new period is always the active one.
+    pub async fn add_period(&self, new: &PeriodDetails) -> Result<()> {
         let new = PeriodDetails {
-            start,
             end: None,
-            reset_day,
-            threshold,
-            label,
+            ..new.clone()
         }
         .validated()?;
+        let start = new.start;
         let mut tx = self.pool.begin().await?;
         let mut others = load_periods(&mut tx, true).await?;
         if let Some(open) = others.iter_mut().find(|p| p.details.end.is_none()) {
@@ -308,11 +301,12 @@ impl Db {
         Ok(())
     }
 
-    pub async fn update_period(&self, id: i32, details: &PeriodDetails) -> Result<()> {
+    pub async fn update_period(&self, original: &Period, details: &PeriodDetails) -> Result<()> {
+        let id = original.id;
         let details = details.validated()?;
         let mut tx = self.pool.begin().await?;
         let periods = load_periods(&mut tx, true).await?;
-        if !periods.iter().any(|p| p.id == id) {
+        if !periods.contains(original) {
             return Err(Error::Conflict);
         }
         check_overlap(&details, periods.iter().filter(|p| p.id != id))?;

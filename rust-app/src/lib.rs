@@ -4,6 +4,7 @@ pub mod config;
 pub mod cycles;
 pub mod db;
 pub mod error;
+pub mod files;
 pub mod model;
 pub mod places;
 pub mod store;

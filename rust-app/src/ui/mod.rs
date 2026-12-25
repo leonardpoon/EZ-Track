@@ -1,8 +1,10 @@
 //! The EZ-Track window.
 
+mod data_io;
 mod edit_day;
 mod history;
 mod log_day;
+mod periods;
 mod repeat_day;
 pub mod theme;
 mod trip_form;
@@ -14,9 +16,11 @@ use eframe::egui::{self, RichText, ScrollArea, ViewportCommand};
 
 use crate::error::Error;
 use crate::store::{Backend, Data, Reply, Request};
+use data_io::ImportExport;
 use edit_day::EditDay;
 use history::History;
 use log_day::LogDay;
+use periods::Periods;
 use repeat_day::RepeatDay;
 use theme::P;
 use trips::Trips;
@@ -29,6 +33,8 @@ enum Screen {
     RepeatDay,
     Trips,
     History,
+    Periods,
+    ImportExport,
 }
 
 /// The whole menu. Screens that are not built yet have no target.
@@ -39,8 +45,8 @@ const MENU: [(&str, Option<Screen>); 8] = [
     ("Trips", Some(Screen::Trips)),
     ("History", Some(Screen::History)),
     ("Dashboard", None),
-    ("Concession periods", None),
-    ("Import and export", None),
+    ("Concession periods", Some(Screen::Periods)),
+    ("Import and export", Some(Screen::ImportExport)),
 ];
 
 /// What a screen asks the app to do.
@@ -65,6 +71,8 @@ pub struct App {
     repeat: RepeatDay,
     trips: Trips,
     history: History,
+    periods: Periods,
+    files: ImportExport,
     closing: bool,
     close_anyway: bool,
 }
@@ -85,6 +93,8 @@ impl App {
             repeat: RepeatDay::new(today),
             trips: Trips::default(),
             history: History::default(),
+            periods: Periods::default(),
+            files: ImportExport::new(today),
             closing: false,
             close_anyway: false,
         }
@@ -119,6 +129,8 @@ impl App {
             Screen::EditDay => self.edit.saved(),
             Screen::RepeatDay => self.repeat.saved(),
             Screen::Trips => self.trips.saved(),
+            Screen::Periods => self.periods.saved(),
+            Screen::ImportExport => self.files.saved(),
             Screen::History => {}
         }
     }
@@ -149,6 +161,11 @@ impl App {
                 "This trip was changed somewhere else, so nothing was saved. \
                  Discard your changes, then open it again.",
             )),
+            Screen::Periods => self.periods.failed(text(
+                "This period was changed somewhere else, so nothing was saved. \
+                 Cancel, then open it again.",
+            )),
+            Screen::ImportExport => self.files.failed(error.to_string()),
             Screen::History => {}
         }
     }
@@ -157,11 +174,17 @@ impl App {
         self.load_error = None;
         self.edit.refresh(&data);
         self.trips.refresh(&data);
+        self.periods.refresh(&data);
+        self.files.refresh(&data);
         self.data = Some(data);
     }
 
     fn unsaved(&self) -> bool {
-        self.saving.is_some() || self.log.unsaved() || self.edit.unsaved() || self.trips.unsaved()
+        self.saving.is_some()
+            || self.log.unsaved()
+            || self.edit.unsaved()
+            || self.trips.unsaved()
+            || self.periods.unsaved()
     }
 
     fn act(&mut self, ctx: &egui::Context, action: Action) {
@@ -245,6 +268,8 @@ impl App {
             Screen::RepeatDay => self.repeat.show(ui, data, saving),
             Screen::Trips => self.trips.show(ui, data, saving),
             Screen::History => self.history.show(ui, data),
+            Screen::Periods => self.periods.show(ui, data, saving),
+            Screen::ImportExport => self.files.show(ui, data, saving),
         };
         if let Some(action) = action {
             self.act(ui.ctx(), action);
@@ -279,7 +304,7 @@ impl eframe::App for App {
             });
 
         if self.closing {
-            let text = "You have trips that are not saved. Closing now loses them.";
+            let text = "You have changes that are not saved. Closing now loses them.";
             match confirm(
                 ui.ctx(),
                 "Close without saving?",

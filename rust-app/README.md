@@ -2,8 +2,8 @@
 
 Replaces the Python CLI in the parent folder and uses the same database.
 
-Built so far: the database layer and cycle rules, and the window with Log a day,
-Edit a day, Repeat a day, Trips and History. The other menu items are greyed out until they are built.
+Every screen in the menu works except Dashboard, which comes with dark mode and
+the font picker in the last step.
 
 Run it from this folder with `cargo run --release`. It reads `.env` from this
 folder, the parent folder, or next to the program. **Saving in the window writes
@@ -15,6 +15,7 @@ to the database named there.**
 | `src/summary.rs` | Totals per cycle, per calendar year and overall |
 | `src/model.rs` | Trips and periods, and the rules they must pass |
 | `src/db.rs` | All reads and writes; each write is one transaction |
+| `src/files.rs` | Excel import and CSV export |
 | `src/places.rs` | Place-name suggestions |
 | `src/store.rs` | The loaded data, and the thread that talks to the database |
 | `src/ui/` | The window: one file per screen, plus shared widgets and colours |
