@@ -2,9 +2,10 @@
 setlocal
 
 set "PYTHON_EXE=python"
-if exist ".venv\Scripts\python.exe" set "PYTHON_EXE=.venv\Scripts\python.exe"
-if exist "venv\Scripts\python.exe" set "PYTHON_EXE=venv\Scripts\python.exe"
-if exist "%~dp0..\..\venv\Scripts\python.exe" set "PYTHON_EXE=%~dp0..\..\venv\Scripts\python.exe"
+if exist ".build-venv\Scripts\python.exe" set "PYTHON_EXE=.build-venv\Scripts\python.exe"
+if "%PYTHON_EXE%"=="python" if exist ".venv\Scripts\python.exe" set "PYTHON_EXE=.venv\Scripts\python.exe"
+if "%PYTHON_EXE%"=="python" if exist "venv\Scripts\python.exe" set "PYTHON_EXE=venv\Scripts\python.exe"
+if "%PYTHON_EXE%"=="python" if exist "%~dp0..\..\venv\Scripts\python.exe" set "PYTHON_EXE=%~dp0..\..\venv\Scripts\python.exe"
 set "PYI_WORKPATH=%TEMP%\transit-tracker-pyinstaller-build"
 
 "%PYTHON_EXE%" -m pip --version >nul 2>&1

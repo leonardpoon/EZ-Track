@@ -12,9 +12,10 @@ echo Only use this for your own trusted computers.
 echo.
 
 set "PYTHON_EXE=python"
-if exist ".venv\Scripts\python.exe" set "PYTHON_EXE=.venv\Scripts\python.exe"
-if exist "venv\Scripts\python.exe" set "PYTHON_EXE=venv\Scripts\python.exe"
-if exist "%~dp0..\..\venv\Scripts\python.exe" set "PYTHON_EXE=%~dp0..\..\venv\Scripts\python.exe"
+if exist ".build-venv\Scripts\python.exe" set "PYTHON_EXE=.build-venv\Scripts\python.exe"
+if "%PYTHON_EXE%"=="python" if exist ".venv\Scripts\python.exe" set "PYTHON_EXE=.venv\Scripts\python.exe"
+if "%PYTHON_EXE%"=="python" if exist "venv\Scripts\python.exe" set "PYTHON_EXE=venv\Scripts\python.exe"
+if "%PYTHON_EXE%"=="python" if exist "%~dp0..\..\venv\Scripts\python.exe" set "PYTHON_EXE=%~dp0..\..\venv\Scripts\python.exe"
 set "PYI_WORKPATH=%TEMP%\transit-tracker-pyinstaller-build"
 set "PYI_SPECPATH=%TEMP%\transit-tracker-pyinstaller-spec"
 
@@ -46,10 +47,11 @@ if errorlevel 1 exit /b 1
   --collect-data certifi ^
   --collect-all mysql.connector ^
   --hidden-import openpyxl ^
-  --exclude-module streamlit ^
-  --exclude-module pandas ^
-  --exclude-module plotly ^
   --add-data "%~dp0.env;." ^
+  --add-data "%~dp0html_dashboard.py;." ^
+  --add-data "%~dp0config.py;." ^
+  --add-data "%~dp0utils.py;." ^
+  --add-data "%~dp0db\*.py;db" ^
   --noconfirm ^
   --workpath "%PYI_WORKPATH%" ^
   --specpath "%PYI_SPECPATH%" ^

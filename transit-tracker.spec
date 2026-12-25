@@ -3,7 +3,13 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 mysql_datas, mysql_binaries, mysql_hiddenimports = collect_all('mysql.connector')
 
-datas = [('.env', '.')]
+datas = [
+    ('.env', '.'),
+    ('html_dashboard.py', '.'),
+    ('config.py', '.'),
+    ('utils.py', '.'),
+    ('db/*.py', 'db'),
+]
 datas += collect_data_files('certifi')
 datas += mysql_datas
 
@@ -13,11 +19,13 @@ a = Analysis(
     pathex=[],
     binaries=mysql_binaries,
     datas=datas,
-    hiddenimports=mysql_hiddenimports + ['openpyxl'],
+    hiddenimports=mysql_hiddenimports + [
+        'openpyxl',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['streamlit', 'pandas', 'plotly'],
+    excludes=[],
     noarchive=False,
     optimize=0,
 )

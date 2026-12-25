@@ -1,9 +1,8 @@
-import os
-import shutil
-import subprocess
 import sys
+import webbrowser
 
 from db.connection import init_schema
+from html_dashboard import generate_dashboard_html
 from views.log_trip import log_trip
 from views.repeat_days import repeat_days
 from views.log_day import log_day
@@ -12,6 +11,7 @@ from views.history import all_history
 from views.csv_import import csv_import
 from views.search import search
 from views.edit_trip import edit_trip
+from views.edit_day import edit_day
 from views.export import export
 from views.manage_periods import manage_periods
 
@@ -52,26 +52,10 @@ def print_connection_error(error):
 
 
 def launch_dashboard():
-    app_dir = os.path.dirname(os.path.abspath(__file__))
-    dashboard_path = os.path.join(app_dir, "dashboard.py")
-    if not os.path.exists(dashboard_path):
-        dashboard_path = os.path.join(os.path.dirname(app_dir), "dashboard.py")
-
-    if not os.path.exists(dashboard_path):
-        print("\nCould not find dashboard.py next to the app.")
-        input("\nPress Enter to return to the menu...")
-        return
-
-    streamlit_cmd = shutil.which("streamlit")
-    if streamlit_cmd:
-        cmd = [streamlit_cmd, "run", dashboard_path]
-    else:
-        python_cmd = shutil.which("python") or shutil.which("py") or sys.executable
-        cmd = [python_cmd, "-m", "streamlit", "run", dashboard_path]
-
     try:
-        subprocess.Popen(cmd)
-        print("\nDashboard is starting in your browser...")
+        dashboard_path = generate_dashboard_html()
+        webbrowser.open(dashboard_path.resolve().as_uri())
+        print(f"\nDashboard opened in your browser: {dashboard_path}")
     except Exception as e:
         print(f"\nCould not launch dashboard: {e}")
     input("\nPress Enter to return to the menu...")
@@ -93,6 +77,7 @@ def main_menu():
         print("\t[8] Export to CSV")
         print("\t[9] Import from CSV")
         print("\t[10] Manage Concession Periods")
+        print("\t[11] Edit a Full Day")
         print("\t[D] Launch Dashboard")
         print("\t[0] Exit")
         print()
@@ -121,6 +106,8 @@ def main_menu():
                 csv_import()
             elif choice == "10":
                 manage_periods()
+            elif choice == "11":
+                edit_day()
             elif choice.lower() == "d":
                 launch_dashboard()
             elif choice == "0":

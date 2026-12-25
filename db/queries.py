@@ -478,3 +478,119 @@ def update_period(period_id, start_date = _NOCHANGE, end_date = _NOCHANGE, cycle
     finally:
         cursor.close()
         conn.close()
+
+
+def get_days_with_trips(limit=15):
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+
+    cursor.execute(
+        "SELECT date, COUNT(*) AS trip_count, SUM(total_price) AS total_price "
+        "FROM trips "
+        "GROUP BY date "
+        "ORDER BY date DESC "
+        "LIMIT %s",
+        (limit,)
+    )
+
+    rows = cursor.fetchall()
+    cursor.close()
+    conn.close()
+    return rows
+
+
+def get_trips_with_ids_by_date(trip_date):
+    conn = get_connection()
+    cursor = conn.cursor(dictionary=True)
+
+    cursor.execute(
+        "SELECT id, mode_of_transport, starting_location, ending_location, total_price "
+        "FROM trips "
+        "WHERE date = %s "
+        "ORDER BY id ASC",
+        (trip_date,)
+    )
+
+    rows = cursor.fetchall()
+    cursor.close()
+    conn.close()
+    return rows
+
+
+def apply_day_changes(trip_date, updates, deletes, inserts):
+    """Apply all edits for one day in a single transaction.
+
+    updates: [(id, mode, origin, dest, price)]   existing trips keep their id
+    deletes: [id, ...]
+    inserts: [(mode, origin, dest, price)]       get new ids; date = trip_date
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        for trip_id, mode, origin, dest, price in updates:
+            cursor.execute(
+                "UPDATE trips SET mode_of_transport = %s, starting_location = %s, "
+                "ending_location = %s, total_price = %s WHERE id = %s AND date = %s",
+                (mode, origin.strip(), dest.strip(), price, trip_id, trip_date)
+            )
+        for trip_id in deletes:
+            cursor.execute(
+                "DELETE FROM trips WHERE id = %s AND date = %s",
+                (trip_id, trip_date)
+            )
+        for mode, origin, dest, price in inserts:
+            cursor.execute(
+                "INSERT INTO trips (mode_of_transport, starting_location, ending_location, "
+                "total_price, date) VALUES (%s, %s, %s, %s, %s)",
+                (mode, origin.strip(), dest.strip(), price, trip_date)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def apply_day_resequence(trip_date, deletes, final):
+    """Apply a day's edits when a trip was inserted between existing trips.
+
+    Within a day, order is by id, so the final ordered list is written onto
+    the day's sorted id slots (existing kept ids + ids of the new rows).
+    final: ordered [(id_or_None, mode, origin, dest, price)]
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        for trip_id in deletes:
+            cursor.execute(
+                "DELETE FROM trips WHERE id = %s AND date = %s",
+                (trip_id, trip_date)
+            )
+
+        slots = [t[0] for t in final if t[0] is not None]
+        for _, mode, origin, dest, price in (t for t in final if t[0] is None):
+            cursor.execute(
+                "INSERT INTO trips (mode_of_transport, starting_location, ending_location, "
+                "total_price, date) VALUES (%s, %s, %s, %s, %s)",
+                (mode, origin.strip(), dest.strip(), price, trip_date)
+            )
+            slots.append(cursor.lastrowid)
+        slots.sort()
+
+        for slot, (_, mode, origin, dest, price) in zip(slots, final):
+            cursor.execute(
+                "UPDATE trips SET mode_of_transport = %s, starting_location = %s, "
+                "ending_location = %s, total_price = %s WHERE id = %s AND date = %s",
+                (mode, origin.strip(), dest.strip(), price, slot, trip_date)
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()

@@ -106,8 +106,8 @@ Notes:
 - Do not commit the filled `.env` file.
 - Build Windows executables on Windows. Build macOS/Linux executables on those
   platforms if you need them later.
-- The packaged CLI is separate from `dashboard.py`; dashboard dependencies are
-  intentionally excluded from the executable.
+- The packaged CLI includes the HTML dashboard generator used by the menu's
+  dashboard option.
 
 ### Single-file executable with embedded `.env`
 
@@ -131,33 +131,20 @@ executable so it contains the new `.env` values.
 
 ## Where Render Fits
 
-Render is useful if you decide to host a web dashboard or an API, for example:
+Render is useful if you decide to host a future API, for example:
 
-- `dashboard.py` as a Streamlit service.
 - A future FastAPI backend.
 - A scheduled backup/export job.
 
 It is not useful for the interactive `main.py` menu, because hosted services do
 not expose a normal terminal UI to you as the app interface.
 
-## Optional Dashboard Hosting
+## Optional Hosted Reporting
 
-If you want browser-only reporting later, deploy `dashboard.py` to a Python web
-host such as Streamlit Community Cloud, Render, Railway, or Fly.io.
-
-Use:
-
-```text
-dashboard.py
-```
-
-as the entrypoint and:
-
-```text
-requirements.txt
-```
-
-for dependencies. Add these environment variables in the host dashboard:
+The current dashboard is generated locally as an HTML file from `main.py
+dashboard`. If you want browser-only reporting hosted online later, build a
+small web app or API around the existing query functions. Add these environment
+variables in the hosting dashboard:
 
 ```text
 DB_HOST

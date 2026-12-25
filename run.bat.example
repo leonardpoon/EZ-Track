@@ -13,6 +13,6 @@ if "%choice%"=="1" (
     "PATH_TO_YOUR_VENV\Scripts\python.exe" main.py
 )
 if "%choice%"=="2" (
-    "PATH_TO_YOUR_VENV\Scripts\streamlit.exe" run dashboard.py
+    "PATH_TO_YOUR_VENV\Scripts\python.exe" main.py dashboard
 )
 pause
