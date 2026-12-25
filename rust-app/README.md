@@ -2,8 +2,14 @@
 
 Replaces the Python CLI in the parent folder and uses the same database.
 
-Run it from this folder with `cargo run --release`. It reads `.env` from this
-folder, the parent folder, or next to the program. **Saving in the window writes
+Run it from this folder with `cargo run --release`. It looks for `.env` in the
+current folder, the program's folder, and the folder above each.
+
+To make a release, run `cargo build --release` and copy `ez-track.exe` from the
+build folder to `dist\rust-app.exe`. The database login is not inside the file:
+on another computer, put a `.env` next to it.
+
+**Saving in the window writes
 to the database named there.**
 
 | File | What it holds |

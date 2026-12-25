@@ -40,8 +40,8 @@ const KEYS: [&str; 7] = [
 ];
 
 impl DbConfig {
-    /// Uses the first `.env` found in the current folder, its parent, or next
-    /// to the program. Real environment variables win over the file.
+    /// Uses the first `.env` found in the current folder, its parent, the
+    /// program's folder or its parent. Real environment variables win over the file.
     pub fn load() -> Result<DbConfig> {
         let mut folders = Vec::new();
         if let Ok(cwd) = env::current_dir() {
@@ -49,7 +49,8 @@ impl DbConfig {
             folders.insert(0, cwd);
         }
         if let Ok(exe) = env::current_exe() {
-            folders.extend(exe.parent().map(PathBuf::from));
+            // The program's own folder, then the one above it (dist's parent).
+            folders.extend(exe.ancestors().skip(1).take(2).map(PathBuf::from));
         }
         let mut values = HashMap::new();
         if let Some(path) = folders.iter().map(|f| f.join(".env")).find(|p| p.is_file()) {

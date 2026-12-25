@@ -1,6 +1,6 @@
 [package]
 name = "ez-track"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 
@@ -25,3 +25,6 @@ rust_xlsxwriter = "0.107"
 # Dependencies run optimised even in debug builds, or drawing feels slow.
 [profile.dev.package."*"]
 opt-level = 1
+
+[build-dependencies]
+winresource = "0.1.34"
