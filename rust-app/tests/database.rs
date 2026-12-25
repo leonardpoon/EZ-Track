@@ -9,6 +9,7 @@ use ez_track::Error;
 use ez_track::config::DbConfig;
 use ez_track::db::Db;
 use ez_track::model::{DayEntry, Mode, NewTrip, Trip, TripDetails};
+use ez_track::store::{Backend, Reply, Request};
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 
 struct TestDb {
@@ -417,5 +418,57 @@ async fn periods_close_the_active_one_and_never_overlap() {
     edited.label = None;
     t.db.update_period(periods[1].id, &edited).await.unwrap();
     assert_eq!(t.db.periods().await.unwrap()[1].details, edited);
+    t.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a local test database"]
+async fn the_background_thread_loads_and_saves() {
+    let t = TestDb::new().await;
+    let backend = Backend::spawn(Ok(t.config.clone()), || {});
+    let wait = || {
+        backend
+            .replies
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap()
+    };
+
+    backend.requests.send(Request::Load).unwrap();
+    let Reply::Loaded(Ok(data)) = wait() else {
+        panic!("could not load")
+    };
+    assert!(
+        data.trips.is_empty(),
+        "a new database gets its tables and loads empty"
+    );
+
+    let day = d("2026-12-25");
+    let save = || Request::SaveDay {
+        date: day,
+        original: vec![],
+        entries: vec![added(ride("Clementi", "Dover", "0.99"))],
+    };
+    backend.requests.send(save()).unwrap();
+    let Reply::Saved {
+        result: Ok(()),
+        data: Ok(data),
+    } = wait()
+    else {
+        panic!("could not save")
+    };
+    assert_eq!((data.day(day).len(), data.days.len()), (1, 1));
+    assert_eq!(data.places.find("clementi"), Some("Clementi"));
+    assert_eq!(data.recent_routes(5), [ride("Clementi", "Dover", "0.99")]);
+
+    // The same save again is refused, and the reply carries the current trips.
+    backend.requests.send(save()).unwrap();
+    let Reply::Saved {
+        result: Err(Error::Conflict),
+        data: Ok(data),
+    } = wait()
+    else {
+        panic!("a stale save must be refused")
+    };
+    assert_eq!(data.trips.len(), 1);
     t.drop().await;
 }

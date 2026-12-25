@@ -1,0 +1,336 @@
+//! Drives the real window without a screen or a database: the test plays the
+//! part of the database thread. Set EZTRACK_SHOTS to a folder to save pictures.
+
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+
+use chrono::NaiveDate;
+use eframe::egui::{Key, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use ez_track::Error;
+use ez_track::model::{DayEntry, Mode, Period, PeriodDetails, Trip, TripDetails};
+use ez_track::store::{Backend, Data, Reply, Request};
+use ez_track::ui::App;
+use tokio::sync::mpsc as tokio_mpsc;
+
+fn d(text: &str) -> NaiveDate {
+    text.parse().unwrap()
+}
+
+fn ride(mode: Mode, from: &str, to: &str, fare: &str) -> TripDetails {
+    TripDetails {
+        mode,
+        from: from.into(),
+        to: to.into(),
+        fare: fare.parse().unwrap(),
+    }
+}
+
+/// Made-up trips: the 24th and earlier are logged, the 25th is empty.
+fn sample() -> Data {
+    let routes = [
+        ride(Mode::Bus, "Clementi", "Dover", "0.99"),
+        ride(Mode::Train, "Dover", "Buona Vista", "1.19"),
+        ride(Mode::Bus, "Buona Vista", "SIM", "1.09"),
+    ];
+    let mut trips = Vec::new();
+    for day in 1..=24 {
+        for details in &routes[..2 + day % 2] {
+            let n = trips.len() + 1;
+            trips.push(Trip {
+                id: n as i32,
+                number: n,
+                date: NaiveDate::from_ymd_opt(2026, 12, day as u32).unwrap(),
+                details: details.clone(),
+                created_at: None,
+            });
+        }
+    }
+    let details = PeriodDetails {
+        start: d("2026-12-03"),
+        end: None,
+        reset_day: 3,
+        threshold: 122.into(),
+        label: None,
+    };
+    Data::new(trips, &[Period { id: 1, details }])
+}
+
+/// Drawing pictures from several tests at once crashes some graphics drivers.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+struct Window {
+    h: Harness<'static, App>,
+    requests: tokio_mpsc::UnboundedReceiver<Request>,
+    replies: mpsc::Sender<Reply>,
+    /// Last, so it is released after the window is gone.
+    _turn: Option<MutexGuard<'static, ()>>,
+}
+
+impl Window {
+    fn open() -> Window {
+        let _turn = std::env::var_os("EZTRACK_SHOTS")
+            .map(|_| ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner));
+        let (request_tx, requests) = tokio_mpsc::unbounded_channel();
+        let (replies, reply_rx) = mpsc::channel();
+        let backend = Backend {
+            requests: request_tx,
+            replies: reply_rx,
+        };
+        let h = Harness::builder()
+            .with_size([1280.0, 820.0])
+            .wgpu()
+            .build_eframe(|cc| App::new(&cc.egui_ctx, backend, d("2026-12-25")));
+        let mut w = Window {
+            h,
+            requests,
+            replies,
+            _turn,
+        };
+        assert!(matches!(w.requests.try_recv(), Ok(Request::Load)));
+        w.reply(Reply::Loaded(Ok(sample())));
+        w
+    }
+
+    fn reply(&mut self, reply: Reply) {
+        self.replies.send(reply).unwrap();
+        self.h.step();
+        self.h.run();
+    }
+
+    fn click(&mut self, label: &str) {
+        self.h.get_by_role_and_label(Role::Button, label).click();
+        self.h.run();
+    }
+
+    fn click_nth(&mut self, label: &str, n: usize) {
+        self.h
+            .get_all_by_role_and_label(Role::Button, label)
+            .nth(n)
+            .unwrap()
+            .click();
+        self.h.run();
+    }
+
+    fn type_in(&mut self, field: &str, text: &str) {
+        self.h.get_by_role_and_label(Role::TextInput, field).focus();
+        self.h.run();
+        self.h
+            .get_by_role_and_label(Role::TextInput, field)
+            .type_text(text);
+        self.h.run();
+    }
+
+    fn key(&mut self, key: Key) {
+        self.h.key_press(key);
+        self.h.run();
+    }
+
+    fn sees(&self, text: &str) -> bool {
+        self.h.query_all_by_label_contains(text).next().is_some()
+    }
+
+    fn saved_day(&mut self) -> (NaiveDate, Vec<DayEntry>, Vec<DayEntry>) {
+        match self.requests.try_recv() {
+            Ok(Request::SaveDay {
+                date,
+                original,
+                entries,
+            }) => (date, original, entries),
+            _ => panic!("no save was requested"),
+        }
+    }
+
+    fn shot(&mut self, name: &str) {
+        if let Some(folder) = std::env::var_os("EZTRACK_SHOTS") {
+            let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+            self.h.render().unwrap().save(path).unwrap();
+        }
+    }
+}
+
+fn froms(entries: &[DayEntry]) -> Vec<&str> {
+    entries.iter().map(|e| e.details.from.as_str()).collect()
+}
+
+#[test]
+fn log_a_day_with_the_keyboard() {
+    let mut w = Window::open();
+    w.shot("log-empty");
+    w.type_in("From", "clem");
+    assert!(w.sees("Clementi"));
+    w.shot("log-suggestions");
+    w.key(Key::Enter); // picks Clementi and moves to To
+    w.h.get_by_role_and_label(Role::TextInput, "To")
+        .type_text("buona");
+    w.h.run();
+    w.key(Key::Enter); // picks Buona Vista and moves to Fare
+    w.h.get_by_role_and_label(Role::TextInput, "Fare")
+        .type_text("1.09");
+    w.h.run();
+    w.key(Key::Enter); // adds the trip
+    assert!(w.sees("1 trip · $1.09"));
+
+    w.click("Train · Dover to Buona Vista · $1.19"); // quick add
+    assert!(w.sees("2 trips · $2.28"));
+    w.shot("log-rows");
+    assert!(
+        w.requests.try_recv().is_err(),
+        "nothing is written before Save"
+    );
+
+    w.click("Save day");
+    let (date, original, entries) = w.saved_day();
+    assert_eq!((date, original.len()), (d("2026-12-25"), 0));
+    assert_eq!(froms(&entries), ["Clementi", "Dover"]);
+    assert_eq!(
+        entries[0].details,
+        ride(Mode::Bus, "Clementi", "Buona Vista", "1.09")
+    );
+
+    // A failed save keeps the trips; a good one clears them.
+    w.reply(Reply::Saved {
+        result: Err(Error::Conflict),
+        data: Ok(sample()),
+    });
+    assert!(w.sees("2 trips · $2.28") && w.sees("somewhere else"));
+    w.click("Save day");
+    w.saved_day();
+    w.reply(Reply::Saved {
+        result: Ok(()),
+        data: Ok(sample()),
+    });
+    assert!(w.sees("0 trips") && w.sees("Saved."));
+}
+
+#[test]
+fn a_new_place_is_only_added_after_a_yes() {
+    let mut w = Window::open();
+    for (field, text) in [("From", "Clemnti"), ("To", "Dover"), ("Fare", "1")] {
+        w.type_in(field, text);
+    }
+    w.click("Add");
+    assert!(w.sees("is a new place. Did you mean Clementi?") && w.sees("0 trips"));
+    w.shot("log-new-place");
+    w.click("Yes, use it");
+    assert!(w.sees("1 trip · $1.00"));
+}
+
+#[test]
+fn a_suggestion_can_be_clicked() {
+    let mut w = Window::open();
+    w.type_in("From", "vis");
+    w.click("Buona Vista");
+    let value = w.h.get_by_role_and_label(Role::TextInput, "From").value();
+    assert_eq!(value.as_deref(), Some("Buona Vista"));
+    assert!(
+        w.h.get_by_role_and_label(Role::TextInput, "To")
+            .is_focused()
+    );
+}
+
+#[test]
+fn logging_onto_a_saved_day_adds_after_its_trips() {
+    let mut w = Window::open();
+    w.click("<");
+    assert!(w.sees("2 trips already saved"));
+    w.click("Choose day");
+    w.shot("log-choose-day");
+    w.click("Wed 23-12-2026 · 3 trips · $3.27");
+    assert!(w.sees("3 new trips · $3.27"));
+    w.shot("log-saved-day");
+    w.click("Save day");
+    let (date, original, entries) = w.saved_day();
+    assert_eq!(
+        (date, original.len(), entries.len()),
+        (d("2026-12-24"), 2, 5)
+    );
+    assert_eq!(entries[..2], original[..]);
+    assert!(entries[2..].iter().all(|e| e.id.is_none()));
+}
+
+#[test]
+fn edit_a_day_adds_in_the_middle_changes_and_deletes() {
+    let mut w = Window::open();
+    w.click("Edit a day");
+    w.click("Wed 23-12-26 · 3 trips");
+    w.click_nth("+ Add missing trip here", 1);
+    w.type_in("From", "SIM");
+    w.key(Key::Enter);
+    w.type_in("To", "Clementi");
+    w.key(Key::Enter);
+    w.type_in("Fare", "0");
+    w.shot("edit-form");
+    w.key(Key::Enter);
+    assert!(w.sees("SIM to Clementi (new)"));
+    w.click_nth("Delete", 3);
+    w.shot("edit-rows");
+
+    // Another day cannot be opened by accident while there are changes.
+    w.click("Tue 22-12-26 · 2 trips");
+    assert!(w.sees("Discard your changes?"));
+    w.shot("edit-confirm");
+    w.click("Keep editing");
+
+    w.click("Save changes");
+    let (date, original, entries) = w.saved_day();
+    assert_eq!((date, original.len()), (d("2026-12-23"), 3));
+    assert_eq!(froms(&entries), ["Clementi", "SIM", "Dover"]);
+    assert_eq!((entries[0].id, entries[1].id), (original[0].id, None));
+}
+
+#[test]
+fn rows_can_be_dragged() {
+    let mut w = Window::open();
+    w.click("Edit a day");
+    w.click("Wed 23-12-26 · 3 trips");
+    let from = w.h.get_by_label("Move trip 1").rect().center();
+    let below = w.h.get_by_label("Move trip 3").rect().center() + eframe::egui::vec2(0.0, 15.0);
+    w.h.drag_at(from);
+    w.h.step();
+    w.h.hover_at(from + eframe::egui::vec2(0.0, 20.0));
+    w.h.step();
+    w.h.hover_at(below);
+    w.h.step();
+    w.shot("edit-drag");
+    w.h.drop_at(below);
+    w.h.run();
+    w.click("Save changes");
+    let (_, _, entries) = w.saved_day();
+    assert_eq!(froms(&entries), ["Dover", "Buona Vista", "Clementi"]);
+}
+
+#[test]
+fn deleting_a_whole_day_asks_first() {
+    let mut w = Window::open();
+    w.click("Edit a day");
+    w.click_nth("Delete", 1);
+    w.click_nth("Delete", 0);
+    w.click("Save changes");
+    assert!(w.requests.try_recv().is_err());
+    w.click("Delete all trips");
+    let (date, _, entries) = w.saved_day();
+    assert_eq!((date, entries.len()), (d("2026-12-24"), 0));
+}
+
+#[test]
+fn a_half_edited_trip_counts_as_unsaved() {
+    let mut w = Window::open();
+    w.click("Edit a day");
+    w.click_nth("Edit", 0);
+    w.type_in("Fare", "5");
+    w.click("Wed 23-12-26 · 3 trips");
+    assert!(w.sees("Discard your changes?"));
+    w.click_nth("Discard changes", 1); // the dialog's, not the page's
+    assert!(w.sees("Wed 23-12-2026"));
+}
+
+#[test]
+fn a_failed_load_can_be_retried() {
+    let mut w = Window::open();
+    w.reply(Reply::Loaded(Err(Error::Config(
+        "DB_HOST is not set".into(),
+    ))));
+    assert!(w.sees("DB_HOST is not set"));
+    w.click("Try again");
+    assert!(matches!(w.requests.try_recv(), Ok(Request::Load)));
+}
