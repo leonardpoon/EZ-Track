@@ -2,8 +2,8 @@
 
 Replaces the Python CLI in the parent folder and uses the same database.
 
-Built so far: the database layer and cycle rules, and the window with Log a day
-and Edit a day. The other menu items are greyed out until they are built.
+Built so far: the database layer and cycle rules, and the window with Log a day,
+Edit a day, Repeat a day, Trips and History. The other menu items are greyed out until they are built.
 
 Run it from this folder with `cargo run --release`. It reads `.env` from this
 folder, the parent folder, or next to the program. **Saving in the window writes

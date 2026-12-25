@@ -1,9 +1,12 @@
 //! The EZ-Track window.
 
 mod edit_day;
+mod history;
 mod log_day;
+mod repeat_day;
 pub mod theme;
 mod trip_form;
+mod trips;
 mod widgets;
 
 use chrono::NaiveDate;
@@ -12,23 +15,29 @@ use eframe::egui::{self, RichText, ScrollArea, ViewportCommand};
 use crate::error::Error;
 use crate::store::{Backend, Data, Reply, Request};
 use edit_day::EditDay;
+use history::History;
 use log_day::LogDay;
+use repeat_day::RepeatDay;
 use theme::P;
+use trips::Trips;
 use widgets::{confirm, nav_item, panel, primary, secondary, title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     LogDay,
     EditDay,
+    RepeatDay,
+    Trips,
+    History,
 }
 
 /// The whole menu. Screens that are not built yet have no target.
 const MENU: [(&str, Option<Screen>); 8] = [
     ("Log a day", Some(Screen::LogDay)),
     ("Edit a day", Some(Screen::EditDay)),
-    ("Repeat a day", None),
-    ("Trips", None),
-    ("History", None),
+    ("Repeat a day", Some(Screen::RepeatDay)),
+    ("Trips", Some(Screen::Trips)),
+    ("History", Some(Screen::History)),
     ("Dashboard", None),
     ("Concession periods", None),
     ("Import and export", None),
@@ -38,6 +47,8 @@ const MENU: [(&str, Option<Screen>); 8] = [
 enum Action {
     Save(Request),
     OpenDay(NaiveDate),
+    /// Show the Trips screen for these dates.
+    OpenTrips(NaiveDate, NaiveDate),
 }
 
 pub struct App {
@@ -51,6 +62,9 @@ pub struct App {
     screen: Screen,
     log: LogDay,
     edit: EditDay,
+    repeat: RepeatDay,
+    trips: Trips,
+    history: History,
     closing: bool,
     close_anyway: bool,
 }
@@ -68,6 +82,9 @@ impl App {
             screen: Screen::LogDay,
             log: LogDay::new(today),
             edit: EditDay::default(),
+            repeat: RepeatDay::new(today),
+            trips: Trips::default(),
+            history: History::default(),
             closing: false,
             close_anyway: false,
         }
@@ -83,24 +100,8 @@ impl App {
                     self.notice = result.is_ok().then(|| "Saved.".to_string());
                     // Before the new data, so a saved day reloads and a failed one is kept.
                     match (screen, result) {
-                        (Some(Screen::LogDay), Ok(())) => self.log.saved(),
-                        (Some(Screen::EditDay), Ok(())) => self.edit.saved(),
-                        (Some(Screen::LogDay), Err(error)) => self.log.failed(match error {
-                            Error::Conflict => {
-                                "This day got new trips from somewhere else. They are \
-                                 shown above now. Check them, then save again."
-                                    .into()
-                            }
-                            error => error.to_string(),
-                        }),
-                        (Some(Screen::EditDay), Err(error)) => self.edit.failed(match error {
-                            Error::Conflict => {
-                                "This day was changed somewhere else, so nothing was \
-                                 saved. Discard your changes to see the current trips."
-                                    .into()
-                            }
-                            error => error.to_string(),
-                        }),
+                        (Some(screen), Ok(())) => self.saved(screen),
+                        (Some(screen), Err(error)) => self.failed(screen, &error),
                         (None, _) => {}
                     }
                     match data {
@@ -112,14 +113,55 @@ impl App {
         }
     }
 
+    fn saved(&mut self, screen: Screen) {
+        match screen {
+            Screen::LogDay => self.log.saved(),
+            Screen::EditDay => self.edit.saved(),
+            Screen::RepeatDay => self.repeat.saved(),
+            Screen::Trips => self.trips.saved(),
+            Screen::History => {}
+        }
+    }
+
+    fn failed(&mut self, screen: Screen, error: &Error) {
+        let conflict = matches!(error, Error::Conflict);
+        let text = |on_conflict: &str| {
+            if conflict {
+                on_conflict.to_string()
+            } else {
+                error.to_string()
+            }
+        };
+        match screen {
+            Screen::LogDay => self.log.failed(text(
+                "This day got new trips from somewhere else. They are shown above now. \
+                 Check them, then save again.",
+            )),
+            Screen::EditDay => self.edit.failed(text(
+                "This day was changed somewhere else, so nothing was saved. \
+                 Discard your changes to see the current trips.",
+            )),
+            Screen::RepeatDay => self.repeat.failed(text(
+                "One of these dates was changed somewhere else, so nothing was saved. \
+                 The dots are up to date now. Check them, then save again.",
+            )),
+            Screen::Trips => self.trips.failed(text(
+                "This trip was changed somewhere else, so nothing was saved. \
+                 Discard your changes, then open it again.",
+            )),
+            Screen::History => {}
+        }
+    }
+
     fn set_data(&mut self, data: Data) {
         self.load_error = None;
         self.edit.refresh(&data);
+        self.trips.refresh(&data);
         self.data = Some(data);
     }
 
     fn unsaved(&self) -> bool {
-        self.saving.is_some() || self.log.unsaved() || self.edit.unsaved()
+        self.saving.is_some() || self.log.unsaved() || self.edit.unsaved() || self.trips.unsaved()
     }
 
     fn act(&mut self, ctx: &egui::Context, action: Action) {
@@ -137,6 +179,11 @@ impl App {
                 self.notice = None;
                 self.screen = Screen::EditDay;
                 self.edit.request(date);
+            }
+            Action::OpenTrips(from, to) => {
+                self.notice = None;
+                self.screen = Screen::Trips;
+                self.trips.between(from, to);
             }
         }
     }
@@ -195,6 +242,9 @@ impl App {
         let action = match self.screen {
             Screen::LogDay => self.log.show(ui, data, saving),
             Screen::EditDay => self.edit.show(ui, data, saving),
+            Screen::RepeatDay => self.repeat.show(ui, data, saving),
+            Screen::Trips => self.trips.show(ui, data, saving),
+            Screen::History => self.history.show(ui, data),
         };
         if let Some(action) = action {
             self.act(ui.ctx(), action);

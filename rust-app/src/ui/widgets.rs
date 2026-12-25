@@ -6,9 +6,13 @@ use eframe::egui::{
     Response, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 
-use super::long_date;
+use rust_decimal::Decimal;
+
 use super::theme::{P, bold, muted};
+use super::{count, long_date, money};
+use crate::cycles::Cycle;
 use crate::model::Mode;
+use crate::summary::CycleSummary;
 
 pub fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
@@ -197,7 +201,11 @@ pub fn date_button(ui: &mut Ui, id: &str, date: &mut NaiveDate) -> bool {
             let mut month = ui
                 .data(|d| d.get_temp(month_id))
                 .unwrap_or_else(|| first_of_month(*date));
-            if let Some(picked) = calendar(ui, &mut month, *date) {
+            if let Some(picked) = calendar(ui, &mut month, vec2(34.0, 30.0), 2.0, |day| DayLook {
+                on: day == *date,
+                dot: false,
+                boxed: false,
+            }) {
                 *date = picked;
                 changed = true;
                 ui.close();
@@ -207,17 +215,33 @@ pub fn date_button(ui: &mut Ui, id: &str, date: &mut NaiveDate) -> bool {
     changed
 }
 
-fn first_of_month(date: NaiveDate) -> NaiveDate {
+pub fn first_of_month(date: NaiveDate) -> NaiveDate {
     date.with_day(1).unwrap()
 }
 
-fn calendar(ui: &mut Ui, month: &mut NaiveDate, selected: NaiveDate) -> Option<NaiveDate> {
-    const CELL: egui::Vec2 = vec2(34.0, 30.0);
+/// How the calendar draws one day.
+pub struct DayLook {
+    pub on: bool,
+    pub dot: bool,
+    pub boxed: bool,
+}
+
+/// One month, Monday first, with arrows to change it. Returns a clicked day.
+pub fn calendar(
+    ui: &mut Ui,
+    month: &mut NaiveDate,
+    size: egui::Vec2,
+    gap: f32,
+    look: impl Fn(NaiveDate) -> DayLook,
+) -> Option<NaiveDate> {
     let mut picked = None;
-    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-    ui.set_width(7.0 * CELL.x + 6.0 * 2.0);
+    ui.spacing_mut().item_spacing = vec2(gap, gap);
+    ui.set_width(7.0 * size.x + 6.0 * gap);
     ui.horizontal(|ui| {
-        if small(ui, "<", true).clicked() {
+        if small(ui, "<", true)
+            .on_hover_text("Previous month")
+            .clicked()
+        {
             *month = *month - Months::new(1);
         }
         let name = bold(month.format("%B %Y").to_string(), 14.0);
@@ -225,14 +249,14 @@ fn calendar(ui: &mut Ui, month: &mut NaiveDate, selected: NaiveDate) -> Option<N
             vec2(ui.available_width() - 34.0, 24.0),
             egui::Label::new(name),
         );
-        if small(ui, ">", true).clicked() {
+        if small(ui, ">", true).on_hover_text("Next month").clicked() {
             *month = *month + Months::new(1);
         }
     });
     let grid_start = *month - Days::new(month.weekday().num_days_from_monday().into());
     ui.horizontal(|ui| {
         for name in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
-            ui.add_sized(vec2(CELL.x, 18.0), egui::Label::new(muted(name).size(12.0)));
+            ui.add_sized(vec2(size.x, 18.0), egui::Label::new(muted(name).size(12.0)));
         }
     });
     for week in 0..6 {
@@ -240,25 +264,85 @@ fn calendar(ui: &mut Ui, month: &mut NaiveDate, selected: NaiveDate) -> Option<N
             for weekday in 0..7 {
                 let day = grid_start + Days::new(week * 7 + weekday);
                 if day.month() != month.month() {
-                    ui.allocate_exact_size(CELL, Sense::hover());
+                    ui.allocate_exact_size(size, Sense::hover());
                     continue;
                 }
-                let on = day == selected;
-                let mut text = egui::RichText::new(day.day().to_string());
+                let DayLook { on, dot, boxed } = look(day);
+                let ink = if on { P.on_primary } else { P.ink };
+                let mut button = Button::new(egui::RichText::new(day.day().to_string()).color(ink));
                 if on {
-                    text = text.color(P.on_primary);
+                    button = button.fill(P.primary);
                 }
-                let mut shown = Button::new(text).stroke(Stroke::NONE);
-                if on {
-                    shown = shown.fill(P.primary);
+                if on || !boxed {
+                    button = button.stroke(Stroke::NONE);
                 }
-                if ui.add_sized(CELL, shown).clicked() {
+                let response = ui.add_sized(size, button);
+                if dot {
+                    let at = response.rect.center_bottom() - vec2(0.0, 5.0);
+                    ui.painter()
+                        .circle_filled(at, 2.0, if on { ink } else { P.primary });
+                }
+                if response.clicked() {
                     picked = Some(day);
                 }
             }
         });
     }
     picked
+}
+
+/// One of a few options side by side; the chosen one is outlined and tinted.
+pub fn choice(ui: &mut Ui, text: &str, on: bool) -> Response {
+    let mut button = Button::new(if on {
+        bold(text, 14.0)
+    } else {
+        egui::RichText::new(text)
+    });
+    if on {
+        button = button.fill(P.tint).stroke(Stroke::new(1.5, P.primary));
+    }
+    ui.add(button.min_size(vec2(48.0, 34.0)))
+}
+
+/// "3 Dec to 2 Jan 2027"
+pub fn cycle_dates(cycle: &Cycle) -> String {
+    format!(
+        "{} to {}",
+        cycle.start.format("%-d %b"),
+        cycle.end.format("%-d %b %Y")
+    )
+}
+
+/// Spending against the target, across the full width.
+pub fn cycle_card(ui: &mut Ui, summary: &CycleSummary) {
+    panel(ui, |ui| {
+        let (cycle, spent, profit) = (&summary.cycle, summary.totals.spent, summary.profit());
+        let met = profit >= Decimal::ZERO;
+        heading(ui, &format!("This cycle: {}", cycle_dates(cycle)));
+        ui.horizontal(|ui| {
+            ui.label(bold(
+                format!("{} / {}", money(spent), money(cycle.threshold)),
+                21.0,
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let trips = count(summary.totals.trips());
+                ui.label(if met {
+                    let text = format!("Covered! Saved {} · {trips}", money(profit));
+                    egui::RichText::new(text).color(P.met_text)
+                } else {
+                    muted(format!("Need {} more · {trips}", money(-profit)))
+                });
+            });
+        });
+        let part = f32::try_from(spent / cycle.threshold)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+        ui.painter().rect_filled(bar, 4.0, P.track);
+        let filled = bar.with_max_x(bar.left() + bar.width() * part);
+        ui.painter()
+            .rect_filled(filled, 4.0, if met { P.met } else { P.primary });
+    });
 }
 
 /// Reads DD-MM-YYYY; also accepts / and single digits.

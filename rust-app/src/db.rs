@@ -11,7 +11,7 @@ use sqlx::{MySqlConnection, QueryBuilder};
 use crate::config::DbConfig;
 use crate::cycles::{DEFAULT_RESET_DAY, LEGACY_THRESHOLD};
 use crate::error::{Error, Result, invalid};
-use crate::model::{DayEntry, Mode, NewTrip, Period, PeriodDetails, Trip, TripDetails};
+use crate::model::{DayChange, DayEntry, Mode, NewTrip, Period, PeriodDetails, Trip, TripDetails};
 
 const CREATE_TRIPS: &str = "
 CREATE TABLE IF NOT EXISTS trips (
@@ -230,77 +230,17 @@ impl Db {
         original: &[DayEntry],
         entries: &[DayEntry],
     ) -> Result<()> {
-        let before: HashMap<i32, &TripDetails> = original
-            .iter()
-            .filter_map(|e| Some((e.id?, &e.details)))
-            .collect();
-        let mut kept = HashSet::new();
-        let mut wanted = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let unchanged = match entry.id {
-                Some(id) => {
-                    let Some(old) = before.get(&id) else {
-                        return invalid("A trip in the list does not belong to this day.");
-                    };
-                    if !kept.insert(id) {
-                        return invalid("The same trip is in the list twice.");
-                    }
-                    **old == entry.details
-                }
-                None => false,
-            };
-            // Old rows that nobody touched may break newer rules; leave them be.
-            wanted.push(if unchanged {
-                entry.details.clone()
-            } else {
-                entry.details.validated()?
-            });
-        }
-
         let mut tx = self.pool.begin().await?;
-        let rows: Vec<TripRow> = sqlx::query_as(
-            "SELECT id, mode_of_transport, starting_location, ending_location, total_price, \
-             date, created_at FROM trips WHERE date = ? ORDER BY id FOR UPDATE",
-        )
-        .bind(date)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mut stored = HashMap::new();
-        for row in &rows {
-            stored.insert(row.id, row.details()?);
-        }
-        if stored.len() != before.len() || before.iter().any(|(id, d)| stored.get(id) != Some(d)) {
-            return Err(Error::Conflict);
-        }
+        write_day(&mut tx, date, original, entries).await?;
+        tx.commit().await?;
+        Ok(())
+    }
 
-        for id in before.keys().filter(|id| !kept.contains(id)) {
-            sqlx::query("DELETE FROM trips WHERE id = ?")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            stored.remove(id);
-        }
-        for (entry, details) in entries.iter().zip(&wanted) {
-            if entry.id.is_none() {
-                let done = sqlx::query(INSERT_TRIP)
-                    .bind(details.mode.as_str())
-                    .bind(&details.from)
-                    .bind(&details.to)
-                    .bind(details.fare)
-                    .bind(date)
-                    .execute(&mut *tx)
-                    .await?;
-                let id = i32::try_from(done.last_insert_id())
-                    .map_err(|_| Error::Invalid("The database has run out of trip ids.".into()))?;
-                stored.insert(id, details.clone());
-            }
-        }
-        let mut slots: Vec<i32> = stored.keys().copied().collect();
-        slots.sort_unstable();
-        for (id, details) in slots.iter().zip(&wanted) {
-            if stored[id] != *details {
-                update_trip_row(&mut tx, *id, date, details).await?;
-            }
+    /// Saves several days like `save_day`, all or nothing.
+    pub async fn save_days(&self, days: &[DayChange]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for day in days {
+            write_day(&mut tx, day.date, &day.original, &day.entries).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -466,5 +406,85 @@ async fn update_trip_row(
     .bind(id)
     .execute(conn)
     .await?;
+    Ok(())
+}
+
+async fn write_day(
+    conn: &mut MySqlConnection,
+    date: NaiveDate,
+    original: &[DayEntry],
+    entries: &[DayEntry],
+) -> Result<()> {
+    let before: HashMap<i32, &TripDetails> = original
+        .iter()
+        .filter_map(|e| Some((e.id?, &e.details)))
+        .collect();
+    let mut kept = HashSet::new();
+    let mut wanted = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let unchanged = match entry.id {
+            Some(id) => {
+                let Some(old) = before.get(&id) else {
+                    return invalid("A trip in the list does not belong to this day.");
+                };
+                if !kept.insert(id) {
+                    return invalid("The same trip is in the list twice.");
+                }
+                **old == entry.details
+            }
+            None => false,
+        };
+        // Old rows that nobody touched may break newer rules; leave them be.
+        wanted.push(if unchanged {
+            entry.details.clone()
+        } else {
+            entry.details.validated()?
+        });
+    }
+
+    let rows: Vec<TripRow> = sqlx::query_as(
+        "SELECT id, mode_of_transport, starting_location, ending_location, total_price, \
+         date, created_at FROM trips WHERE date = ? ORDER BY id FOR UPDATE",
+    )
+    .bind(date)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut stored = HashMap::new();
+    for row in &rows {
+        stored.insert(row.id, row.details()?);
+    }
+    if stored.len() != before.len() || before.iter().any(|(id, d)| stored.get(id) != Some(d)) {
+        return Err(Error::Conflict);
+    }
+
+    for id in before.keys().filter(|id| !kept.contains(id)) {
+        sqlx::query("DELETE FROM trips WHERE id = ?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        stored.remove(id);
+    }
+    for (entry, details) in entries.iter().zip(&wanted) {
+        if entry.id.is_none() {
+            let done = sqlx::query(INSERT_TRIP)
+                .bind(details.mode.as_str())
+                .bind(&details.from)
+                .bind(&details.to)
+                .bind(details.fare)
+                .bind(date)
+                .execute(&mut *conn)
+                .await?;
+            let id = i32::try_from(done.last_insert_id())
+                .map_err(|_| Error::Invalid("The database has run out of trip ids.".into()))?;
+            stored.insert(id, details.clone());
+        }
+    }
+    let mut slots: Vec<i32> = stored.keys().copied().collect();
+    slots.sort_unstable();
+    for (id, details) in slots.iter().zip(&wanted) {
+        if stored[id] != *details {
+            update_trip_row(conn, *id, date, details).await?;
+        }
+    }
     Ok(())
 }

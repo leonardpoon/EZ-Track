@@ -12,8 +12,9 @@ use crate::config::DbConfig;
 use crate::cycles::CycleCalendar;
 use crate::db::Db;
 use crate::error::{Error, Result};
-use crate::model::{DayEntry, Trip, TripDetails};
+use crate::model::{DayChange, DayEntry, Trip, TripDetails};
 use crate::places::Places;
+use crate::summary::{CycleSummary, history};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayTotal {
@@ -30,6 +31,8 @@ pub struct Data {
     pub places: Places,
     /// Days that have trips, newest first.
     pub days: Vec<DayTotal>,
+    /// Cycles that have trips, oldest first.
+    pub history: Vec<CycleSummary>,
 }
 
 impl Data {
@@ -47,8 +50,10 @@ impl Data {
             day.trips += 1;
             day.spent += trip.details.fare;
         }
+        let calendar = CycleCalendar::new(periods);
         Data {
-            calendar: CycleCalendar::new(periods),
+            history: history(&trips, &calendar),
+            calendar,
             places: Places::new(&trips),
             days,
             trips,
@@ -56,8 +61,13 @@ impl Data {
     }
 
     pub fn day(&self, date: NaiveDate) -> &[Trip] {
-        let start = self.trips.partition_point(|t| t.date < date);
-        let end = self.trips.partition_point(|t| t.date <= date);
+        self.between(date, date)
+    }
+
+    /// Trips from one date to another, both included.
+    pub fn between(&self, from: NaiveDate, to: NaiveDate) -> &[Trip] {
+        let start = self.trips.partition_point(|t| t.date < from);
+        let end = self.trips.partition_point(|t| t.date <= to);
         &self.trips[start..end]
     }
 
@@ -92,6 +102,16 @@ pub enum Request {
         date: NaiveDate,
         original: Vec<DayEntry>,
         entries: Vec<DayEntry>,
+    },
+    /// Several days at once, all or nothing.
+    SaveDays(Vec<DayChange>),
+    UpdateTrip {
+        original: Trip,
+        date: NaiveDate,
+        details: TripDetails,
+    },
+    DeleteTrip {
+        original: Trip,
     },
 }
 
@@ -142,22 +162,32 @@ struct Worker {
 
 impl Worker {
     async fn handle(&mut self, request: Request) -> Reply {
+        if matches!(request, Request::Load) {
+            return Reply::Loaded(self.load().await);
+        }
+        let result = self.write(request).await;
+        Reply::Saved {
+            result,
+            data: self.load().await,
+        }
+    }
+
+    async fn write(&mut self, request: Request) -> Result<()> {
+        let db = self.db().await?;
         match request {
-            Request::Load => Reply::Loaded(self.load().await),
+            Request::Load => Ok(()),
             Request::SaveDay {
                 date,
                 original,
                 entries,
-            } => {
-                let result = match self.db().await {
-                    Ok(db) => db.save_day(date, &original, &entries).await,
-                    Err(error) => Err(error),
-                };
-                Reply::Saved {
-                    result,
-                    data: self.load().await,
-                }
-            }
+            } => db.save_day(date, &original, &entries).await,
+            Request::SaveDays(days) => db.save_days(&days).await,
+            Request::UpdateTrip {
+                original,
+                date,
+                details,
+            } => db.update_trip(&original, date, &details).await,
+            Request::DeleteTrip { original } => db.delete_trip(&original).await,
         }
     }
 

@@ -70,6 +70,11 @@ impl LogDay {
                 });
             });
             ui.add_space(8.0);
+            cycle_card(
+                ui,
+                &cycle_summary(&data.trips, data.calendar.cycle_containing(self.date)),
+            );
+            ui.add_space(8.0);
 
             let width = ui.available_width();
             ui.horizontal_top(|ui| {
@@ -215,35 +220,6 @@ impl LogDay {
             heading(ui, "Start from a past day");
             ui.label(muted("Copy its trips here, then adjust."));
             self.choosing |= secondary(ui, "Choose day", !data.days.is_empty()).clicked();
-        });
-        panel(ui, |ui| {
-            let summary = cycle_summary(&data.trips, data.calendar.cycle_containing(self.date));
-            let (cycle, spent) = (&summary.cycle, summary.totals.spent);
-            heading(ui, "This cycle");
-            ui.label(muted(format!(
-                "{} to {}",
-                cycle.start.format("%-d %b"),
-                cycle.end.format("%-d %b %Y")
-            )));
-            ui.label(bold(
-                format!("{} / {}", money(spent), money(cycle.threshold)),
-                21.0,
-            ));
-            let part = f32::try_from(spent / cycle.threshold)
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
-            let met = summary.profit() >= Decimal::ZERO;
-            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
-            ui.painter().rect_filled(bar, 4.0, P.track);
-            let filled = bar.with_max_x(bar.left() + bar.width() * part);
-            ui.painter()
-                .rect_filled(filled, 4.0, if met { P.met } else { P.primary });
-            if met {
-                let saved = format!("Covered! Saved {}", money(summary.profit()));
-                ui.label(RichText::new(saved).color(P.met_text));
-            } else {
-                ui.label(muted(format!("Need {} more", money(-summary.profit()))));
-            }
         });
     }
 

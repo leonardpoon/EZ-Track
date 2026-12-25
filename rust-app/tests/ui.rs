@@ -4,7 +4,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 
 use chrono::NaiveDate;
-use eframe::egui::{Key, accesskit::Role};
+use eframe::egui::{Key, Modifiers, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use ez_track::Error;
 use ez_track::model::{DayEntry, Mode, Period, PeriodDetails, Trip, TripDetails};
@@ -322,6 +322,109 @@ fn a_half_edited_trip_counts_as_unsaved() {
     assert!(w.sees("Discard your changes?"));
     w.click_nth("Discard changes", 1); // the dialog's, not the page's
     assert!(w.sees("Wed 23-12-2026"));
+}
+
+#[test]
+fn trips_can_be_searched_edited_and_deleted() {
+    let mut w = Window::open();
+    w.click("Trips");
+    assert!(w.sees("60 trips · $65.40"));
+    w.shot("trips-all");
+    w.type_in("Location", "sim");
+    assert!(w.sees("12 trips · $13.08"));
+    w.type_in("From date", "20-12-2026");
+    assert!(w.sees("2 trips · $2.18"));
+
+    w.click("Trip 58"); // Buona Vista to SIM on the 23rd
+    assert!(w.sees("Edit trip #58"));
+    w.shot("trips-edit");
+    w.h.get_by_role_and_label(Role::TextInput, "Fare").focus();
+    w.h.run();
+    w.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.h.run();
+    w.type_in("Fare", "2.50");
+    w.click("Save");
+    match w.requests.try_recv() {
+        Ok(Request::UpdateTrip {
+            original,
+            date,
+            details,
+        }) => {
+            assert_eq!((original.id, date), (58, d("2026-12-23")));
+            assert_eq!(details, ride(Mode::Bus, "Buona Vista", "SIM", "2.50"));
+        }
+        _ => panic!("no update was requested"),
+    }
+    // Refused: the edit stays open with a message.
+    w.reply(Reply::Saved {
+        result: Err(Error::Conflict),
+        data: Ok(sample()),
+    });
+    assert!(w.sees("changed somewhere else") && w.sees("Edit trip #58"));
+
+    w.click("Trip 53");
+    assert!(w.sees("Discard your changes?"));
+    w.click_nth("Discard changes", 1);
+    assert!(w.sees("Edit trip #53"));
+    w.click("Delete trip");
+    assert!(w.requests.try_recv().is_err(), "deleting asks first");
+    w.shot("trips-delete");
+    w.click("Delete it");
+    assert!(
+        matches!(w.requests.try_recv(), Ok(Request::DeleteTrip { original }) if original.id == 53)
+    );
+    w.reply(Reply::Saved {
+        result: Ok(()),
+        data: Ok(sample()),
+    });
+    assert!(w.sees("Click a trip to edit it."));
+    w.click("Reset");
+    assert!(w.sees("60 trips"));
+}
+
+#[test]
+fn history_shows_cycles_and_opens_their_trips() {
+    let mut w = Window::open();
+    w.click("History");
+    // 1 and 2 December belong to the November cycle.
+    assert!(w.sees("3 Nov to 2 Dec 2026") && w.sees("$5.45"));
+    assert!(w.sees("3 Dec to 2 Jan 2027") && w.sees("-$62.05"));
+    w.click("December 2026");
+    assert!(w.sees("55 trips"));
+    w.shot("history");
+    w.h.get_by_label("Open in Trips to edit").click();
+    w.h.run();
+    assert!(w.sees("55 trips · $59.95"));
+}
+
+#[test]
+fn a_day_can_be_repeated_onto_several_dates() {
+    let mut w = Window::open();
+    w.click("Repeat a day");
+    w.h.get_by_role_and_label(Role::RadioButton, "Wed 23-12-2026")
+        .click();
+    w.h.run();
+    for day in ["28", "29", "24", "29"] {
+        w.click(day); // the second click on 29 takes it off again
+    }
+    assert!(w.sees("6 trips across 2 days · $6.54"));
+    assert!(w.sees("Already has trips: 24 Dec."));
+    w.shot("repeat");
+    w.click("Save all");
+    let Ok(Request::SaveDays(days)) = w.requests.try_recv() else {
+        panic!("no save was requested")
+    };
+    let sizes: Vec<_> = days
+        .iter()
+        .map(|c| (c.date, c.original.len(), c.entries.len()))
+        .collect();
+    assert_eq!(sizes, [(d("2026-12-24"), 2, 5), (d("2026-12-28"), 0, 3)]);
+    assert_eq!(days[0].entries[..2], days[0].original[..]);
+    w.reply(Reply::Saved {
+        result: Ok(()),
+        data: Ok(sample()),
+    });
+    assert!(w.sees("0 trips across 0 days"));
 }
 
 #[test]

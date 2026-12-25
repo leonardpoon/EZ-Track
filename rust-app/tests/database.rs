@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 use ez_track::Error;
 use ez_track::config::DbConfig;
 use ez_track::db::Db;
-use ez_track::model::{DayEntry, Mode, NewTrip, Trip, TripDetails};
+use ez_track::model::{DayChange, DayEntry, Mode, NewTrip, Trip, TripDetails};
 use ez_track::store::{Backend, Reply, Request};
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 
@@ -470,5 +470,48 @@ async fn the_background_thread_loads_and_saves() {
         panic!("a stale save must be refused")
     };
     assert_eq!(data.trips.len(), 1);
+    t.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a local test database"]
+async fn several_days_save_together_or_not_at_all() {
+    let t = TestDb::new().await;
+    t.db.ensure_schema().await.unwrap();
+    let (a, b) = (d("2026-12-24"), d("2026-12-28"));
+    t.db.save_day(a, &[], &[added(ride("Old", "x", "1"))])
+        .await
+        .unwrap();
+    let old = entries(&t.day(a).await);
+    let copy = added(ride("Copy", "x", "2"));
+    let changes = [
+        DayChange {
+            date: b,
+            original: vec![],
+            entries: vec![copy.clone()],
+        },
+        DayChange {
+            date: a,
+            original: old.clone(),
+            entries: vec![old[0].clone(), copy.clone()],
+        },
+    ];
+    t.db.save_days(&changes).await.unwrap();
+    assert_eq!(route(&t.day(a).await), ["Old", "Copy"]);
+    assert_eq!(route(&t.day(b).await), ["Copy"]);
+
+    // Day c is fine on its own, but day a is out of date, so neither is written.
+    let c = d("2026-12-30");
+    let stale = [
+        DayChange {
+            date: c,
+            original: vec![],
+            entries: vec![copy],
+        },
+        changes[1].clone(),
+    ];
+    assert!(matches!(t.db.save_days(&stale).await, Err(Error::Conflict)));
+    assert!(t.day(c).await.is_empty());
+    assert_eq!(t.day(a).await.len(), 2);
     t.drop().await;
 }

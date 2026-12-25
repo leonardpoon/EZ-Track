@@ -101,6 +101,14 @@ pub struct DayEntry {
     pub details: TripDetails,
 }
 
+/// A whole day to save: how it was loaded, and how it should become.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayChange {
+    pub date: NaiveDate,
+    pub original: Vec<DayEntry>,
+    pub entries: Vec<DayEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeriodDetails {
     pub start: NaiveDate,

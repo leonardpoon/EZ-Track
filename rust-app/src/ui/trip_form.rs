@@ -6,7 +6,7 @@ use eframe::egui::{self, Id, Key, Modifiers, Order, Response, Stroke, TextEdit, 
 use rust_decimal::Decimal;
 
 use super::theme::{P, muted};
-use super::widgets::{cell, columns, mode_toggle, small};
+use super::widgets::{cell, columns, mode_toggle, primary, small};
 use crate::model::{Mode, TripDetails};
 use crate::places::Places;
 
@@ -127,6 +127,7 @@ impl TripForm {
         None
     }
 
+    /// Everything on one line, with the buttons at the end.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -134,12 +135,54 @@ impl TripForm {
         action: &str,
         cancel: bool,
     ) -> Option<FormEvent> {
-        let mut event = None;
+        let mut cancelled = false;
         let buttons = if cancel { 130.0 } else { 60.0 };
         let (row, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
         let [mode, from, to, fare, end] = columns(row, [112.0, 0.0, 0.0, 70.0, buttons]);
+        let (changed, mut submit) = self.boxes(ui, places, [mode, from, to, fare]);
+        cell(ui, end, |ui| {
+            submit |= small(ui, action, true).clicked();
+            cancelled = cancel && small(ui, "Cancel", true).clicked();
+        });
+        if cancelled {
+            return Some(FormEvent::Cancel);
+        }
+        self.finish(ui, places, changed, submit)
+    }
 
+    /// One box under another with labels, for a side panel.
+    pub fn show_stacked(
+        &mut self,
+        ui: &mut Ui,
+        places: &Places,
+        action: &str,
+        ready: bool,
+    ) -> Option<FormEvent> {
+        let rects = ["Mode", "From", "To", "Fare ($)"].map(|name| {
+            ui.label(name);
+            let size = vec2(ui.available_width(), 34.0);
+            ui.allocate_exact_size(size, egui::Sense::hover()).0
+        });
+        let (changed, entered) = self.boxes(ui, places, rects);
+        ui.add_space(4.0);
+        let clicked = ui
+            .add_enabled_ui(ready, |ui| {
+                let width = ui.available_width();
+                ui.vertical_centered_justified(|ui| {
+                    ui.set_width(width);
+                    primary(ui, action, true)
+                })
+                .inner
+            })
+            .inner
+            .clicked();
+        self.finish(ui, places, changed, clicked || (entered && ready))
+    }
+
+    /// Draws the mode, From, To and Fare boxes. Returns (changed, Enter in Fare).
+    fn boxes(&mut self, ui: &mut Ui, places: &Places, rects: [egui::Rect; 4]) -> (bool, bool) {
+        let [mode, from, to, fare] = rects;
         let mut changed = cell(ui, mode, |ui| mode_toggle(ui, &mut self.mode));
         // Wait for the mouse button: letting go of it outside a box ends its focus.
         let mouse_busy = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
@@ -151,7 +194,7 @@ impl TripForm {
             };
             let id = self.id.with(name);
             let outcome = cell(ui, rect, |ui| {
-                place_field(ui, id, name, text, places, focus == Some(field))
+                place_field(ui, id, name, text, places, focus == Some(field), true)
             });
             changed |= outcome.changed;
             if outcome.approved {
@@ -178,18 +221,23 @@ impl TripForm {
             changed |= response.changed();
             submit = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
-        cell(ui, end, |ui| {
-            submit |= small(ui, action, true).clicked();
-            if cancel && small(ui, "Cancel", true).clicked() {
-                event = Some(FormEvent::Cancel);
-            }
-        });
+        (changed, submit)
+    }
 
+    /// Checks a submitted trip, and shows any problem or question.
+    fn finish(
+        &mut self,
+        ui: &mut Ui,
+        places: &Places,
+        changed: bool,
+        submit: bool,
+    ) -> Option<FormEvent> {
+        let mut event = None;
         if changed {
             self.error = None;
             self.asking = None;
         }
-        if submit && event.is_none() {
+        if submit {
             event = self.submit(places).map(FormEvent::Submit);
         }
         if let Some(error) = &self.error {
@@ -226,6 +274,14 @@ impl TripForm {
         event
     }
 
+    /// True when the boxes no longer hold exactly this trip.
+    pub fn differs(&self, details: &TripDetails) -> bool {
+        self.mode != details.mode
+            || self.from.trim() != details.from.trim()
+            || self.to.trim() != details.to.trim()
+            || parse_fare(&self.fare) != Some(details.fare)
+    }
+
     pub fn focus_from(&mut self) {
         self.focus = Some(Field::From);
     }
@@ -248,7 +304,7 @@ pub fn text_field(ui: &mut Ui, edit: TextEdit<'_>, name: &str) -> Response {
 }
 
 #[derive(Default)]
-struct PlaceOutcome {
+pub struct PlaceOutcome {
     changed: bool,
     /// A suggestion was chosen, so move on to the next field.
     picked: bool,
@@ -256,13 +312,15 @@ struct PlaceOutcome {
     approved: bool,
 }
 
-fn place_field(
+/// A text box with place suggestions under it.
+pub fn place_field(
     ui: &mut Ui,
     id: Id,
     name: &str,
     text: &mut String,
     places: &Places,
     focus: bool,
+    allow_new: bool,
 ) -> PlaceOutcome {
     let mut outcome = PlaceOutcome::default();
     if focus {
@@ -282,7 +340,7 @@ fn place_field(
                 (s.place.name, note, false)
             })
             .collect();
-        if !text.trim().is_empty() && places.find(text).is_none() {
+        if allow_new && !text.trim().is_empty() && places.find(text).is_none() {
             options.push((text.trim().into(), String::new(), true));
         }
         options
