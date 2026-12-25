@@ -1,12 +1,17 @@
 //! Colours from the handoff's tokens.json, fonts and text sizes.
 
+use std::cell::Cell;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke,
     TextStyle,
 };
+
+use crate::settings::{Font, Settings};
 
 pub struct Palette {
     pub page: Color32,
@@ -24,18 +29,20 @@ pub struct Palette {
     pub met_text: Color32,
     pub under: Color32,
     pub under_text: Color32,
+    pub threshold: Color32,
     pub threshold_text: Color32,
     pub bus: Color32,
     pub train: Color32,
     pub on_mode: Color32,
+    /// Daily spending, from none to the highest quarter.
+    pub heat: [Color32; 5],
 }
 
 const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// The light palette. The dark one and the toggle come with step 5.
-pub const P: Palette = Palette {
+const LIGHT: Palette = Palette {
     page: hex(0xf8fafc),
     panel: hex(0xffffff),
     inset: hex(0xf8fbff),
@@ -51,13 +58,67 @@ pub const P: Palette = Palette {
     met_text: hex(0x14754d),
     under: hex(0xd64545),
     under_text: hex(0xb23232),
+    threshold: hex(0xd88916),
     threshold_text: hex(0x8f5908),
     bus: hex(0x117a8c),
     train: hex(0x6b55d8),
     on_mode: hex(0xffffff),
+    heat: [
+        hex(0xedf1f5),
+        hex(0xcfe3fc),
+        hex(0x91bdf4),
+        hex(0x4f8fe7),
+        hex(0x2167bf),
+    ],
 };
 
-fn bold_family() -> FontFamily {
+const DARK: Palette = Palette {
+    page: hex(0x11161d),
+    panel: hex(0x1a212b),
+    inset: hex(0x202a37),
+    border: hex(0x2d3846),
+    control: hex(0x6b7889),
+    ink: hex(0xe8edf3),
+    muted: hex(0x9aa8b8),
+    track: hex(0x283341),
+    primary: hex(0x6c9bff),
+    on_primary: hex(0x0e1a2f),
+    tint: hex(0x1d2b47),
+    met: hex(0x3fc28a),
+    met_text: hex(0x5fd3a0),
+    under: hex(0xf07070),
+    under_text: hex(0xff9494),
+    threshold: hex(0xf0a93c),
+    threshold_text: hex(0xf5bd66),
+    bus: hex(0x4cc3d4),
+    train: hex(0xa593ff),
+    on_mode: hex(0x0f141c),
+    heat: [
+        hex(0x242e3b),
+        hex(0x1f3a5f),
+        hex(0x2c5a94),
+        hex(0x4a85d6),
+        hex(0x8abcff),
+    ],
+};
+
+thread_local! {
+    static IS_DARK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The palette in use. Write `P.ink` and it follows the light or dark choice.
+pub struct Current;
+pub static P: Current = Current;
+
+impl Deref for Current {
+    type Target = Palette;
+
+    fn deref(&self) -> &Palette {
+        if IS_DARK.get() { &DARK } else { &LIGHT }
+    }
+}
+
+pub fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())
 }
 
@@ -69,10 +130,23 @@ pub fn muted(text: impl Into<String>) -> RichText {
     RichText::new(text).color(P.muted)
 }
 
-pub fn apply(ctx: &egui::Context) {
-    ctx.set_fonts(fonts());
-    ctx.set_theme(egui::Theme::Light);
+/// Call again whenever the settings change.
+pub fn apply(ctx: &egui::Context, settings: &Settings) {
+    IS_DARK.set(settings.dark);
+    ctx.set_fonts(fonts(settings.font));
+    let theme = if settings.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    ctx.set_theme(theme);
+    // Both of egui's styles, so a system theme change cannot bring back its own.
     ctx.all_styles_mut(|style| {
+        style.visuals = if settings.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
         let font = |size| FontId::new(size, FontFamily::Proportional);
         style.text_styles = [
             (TextStyle::Heading, FontId::new(25.0, bold_family())),
@@ -128,26 +202,74 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// Comic Sans comes from Windows because it may not be shipped with the app.
-fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
-    let folder = std::env::var_os("WINDIR")
-        .map_or("C:/Windows".into(), PathBuf::from)
-        .join("Fonts");
-    let mut bold = fonts.families[&FontFamily::Proportional].clone();
-    for (name, file) in [("comic", "comic.ttf"), ("comic-bold", "comicbd.ttf")] {
-        if let Ok(bytes) = std::fs::read(folder.join(file)) {
-            fonts
-                .font_data
-                .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
-            if name == "comic" {
-                let family = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
-                family.insert(0, name.into());
-            } else {
-                bold.insert(0, name.into());
-            }
-        }
+macro_rules! bundled {
+    ($file:literal) => {
+        include_bytes!(concat!("../../assets/fonts/", $file)).as_slice()
+    };
+}
+
+/// (file, weight) pairs for normal and bold. The licences are in assets/fonts.
+fn faces(font: Font) -> [(&'static [u8], Option<f32>); 2] {
+    let one_file = |bytes| [(bytes, Some(400.0)), (bytes, Some(700.0))];
+    match font {
+        // Stands in for Comic Sans, which may not be shipped with the app.
+        Font::Comic => [
+            (bundled!("ComicNeue-Regular.ttf"), None),
+            (bundled!("ComicNeue-Bold.ttf"), None),
+        ],
+        Font::Apple => one_file(bundled!("Inter.ttf")),
+        Font::Google => one_file(bundled!("GoogleSans.ttf")),
+        Font::Roboto => one_file(bundled!("Roboto.ttf")),
+        Font::Meta => one_file(bundled!("Figtree.ttf")),
+        Font::OpenAi => one_file(bundled!("InstrumentSans.ttf")),
+        Font::Claude => one_file(bundled!("SourceSerif4.ttf")),
     }
-    fonts.families.insert(bold_family(), bold);
+}
+
+/// Windows' own copy of Comic Sans, or on a Mac, Apple's system font.
+fn from_system(font: Font) -> Option<[FontData; 2]> {
+    let read = |path: PathBuf| std::fs::read(path).ok().map(FontData::from_owned);
+    if font == Font::Comic && cfg!(windows) {
+        let windows = std::env::var_os("WINDIR").map_or("C:/Windows".into(), PathBuf::from);
+        let folder = windows.join("Fonts");
+        return Some([
+            read(folder.join("comic.ttf"))?,
+            read(folder.join("comicbd.ttf"))?,
+        ]);
+    }
+    if font == Font::Apple && cfg!(target_os = "macos") {
+        let load = || read("/System/Library/Fonts/SFNS.ttf".into());
+        return Some([weighted(load()?, 400.0), weighted(load()?, 700.0)]);
+    }
+    None
+}
+
+fn weighted(mut data: FontData, weight: f32) -> FontData {
+    data.tweak.coords = VariationCoords::new([(b"wght", weight)]);
+    data
+}
+
+fn fonts(font: Font) -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    let faces = from_system(font).unwrap_or_else(|| {
+        faces(font).map(|(bytes, weight)| {
+            let data = FontData::from_static(bytes);
+            match weight {
+                Some(weight) => weighted(data, weight),
+                None => data,
+            }
+        })
+    });
+    let families = [
+        ("normal", FontFamily::Proportional),
+        ("bold", bold_family()),
+    ];
+    for ((name, family), data) in families.into_iter().zip(faces) {
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        let mut list = vec![name.to_string()];
+        list.extend(fallback.iter().cloned());
+        fonts.families.insert(family, list);
+    }
     fonts
 }

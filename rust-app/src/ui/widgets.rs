@@ -85,33 +85,17 @@ pub fn dashed_outline(ui: &Ui, rect: Rect) {
     ui.painter().extend(line);
 }
 
-pub fn nav_item(ui: &mut Ui, text: &str, selected: bool, enabled: bool) -> Response {
+pub fn nav_item(ui: &mut Ui, text: &str, selected: bool) -> Response {
     let label = if selected {
         bold(text, 14.0)
     } else {
         egui::RichText::new(text)
     };
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 40.0),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, text));
-    let fill = if selected || (enabled && (response.hovered() || response.has_focus())) {
-        P.tint
-    } else {
-        P.panel
-    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
+    let active = selected || response.hovered() || response.has_focus();
+    let fill = if active { P.tint } else { P.panel };
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-    let label = if enabled {
-        label
-    } else {
-        label.color(P.control)
-    };
     cell(ui, rect.shrink2(vec2(12.0, 0.0)), |ui| ui.label(label));
     response
 }
@@ -384,6 +368,24 @@ pub fn confirm(ctx: &egui::Context, heading_text: &str, text: &str, yes: &str) -
         Some(false)
     } else {
         modal.inner
+    }
+}
+
+/// A sun or a crescent moon. Drawn, because most fonts have neither.
+pub fn theme_icon(ui: &Ui, center: egui::Pos2, sun: bool) {
+    let painter = ui.painter();
+    if sun {
+        painter.circle_filled(center, 3.5, P.muted);
+        for i in 0..8 {
+            let ray = egui::Vec2::angled(i as f32 * std::f32::consts::TAU / 8.0);
+            painter.line_segment(
+                [center + ray * 5.5, center + ray * 8.0],
+                Stroke::new(1.3, P.muted),
+            );
+        }
+    } else {
+        painter.circle_filled(center, 6.5, P.muted);
+        painter.circle_filled(center + vec2(3.5, -2.0), 5.5, P.panel);
     }
 }
 

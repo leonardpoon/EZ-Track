@@ -1,5 +1,6 @@
 //! The EZ-Track window.
 
+mod dashboard;
 mod data_io;
 mod edit_day;
 mod history;
@@ -15,7 +16,9 @@ use chrono::NaiveDate;
 use eframe::egui::{self, RichText, ScrollArea, ViewportCommand};
 
 use crate::error::Error;
+use crate::settings::{Font, Settings};
 use crate::store::{Backend, Data, Reply, Request};
+use dashboard::Dashboard;
 use data_io::ImportExport;
 use edit_day::EditDay;
 use history::History;
@@ -33,20 +36,20 @@ enum Screen {
     RepeatDay,
     Trips,
     History,
+    Dashboard,
     Periods,
     ImportExport,
 }
 
-/// The whole menu. Screens that are not built yet have no target.
-const MENU: [(&str, Option<Screen>); 8] = [
-    ("Log a day", Some(Screen::LogDay)),
-    ("Edit a day", Some(Screen::EditDay)),
-    ("Repeat a day", Some(Screen::RepeatDay)),
-    ("Trips", Some(Screen::Trips)),
-    ("History", Some(Screen::History)),
-    ("Dashboard", None),
-    ("Concession periods", Some(Screen::Periods)),
-    ("Import and export", Some(Screen::ImportExport)),
+const MENU: [(&str, Screen); 8] = [
+    ("Log a day", Screen::LogDay),
+    ("Edit a day", Screen::EditDay),
+    ("Repeat a day", Screen::RepeatDay),
+    ("Trips", Screen::Trips),
+    ("History", Screen::History),
+    ("Dashboard", Screen::Dashboard),
+    ("Concession periods", Screen::Periods),
+    ("Import and export", Screen::ImportExport),
 ];
 
 /// What a screen asks the app to do.
@@ -71,15 +74,17 @@ pub struct App {
     repeat: RepeatDay,
     trips: Trips,
     history: History,
+    dashboard: Dashboard,
     periods: Periods,
     files: ImportExport,
+    settings: Settings,
     closing: bool,
     close_anyway: bool,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, backend: Backend, today: NaiveDate) -> App {
-        theme::apply(ctx);
+    pub fn new(ctx: &egui::Context, backend: Backend, today: NaiveDate, settings: Settings) -> App {
+        theme::apply(ctx, &settings);
         let _ = backend.requests.send(Request::Load);
         App {
             backend,
@@ -93,11 +98,17 @@ impl App {
             repeat: RepeatDay::new(today),
             trips: Trips::default(),
             history: History::default(),
+            dashboard: Dashboard::new(today),
             periods: Periods::default(),
             files: ImportExport::new(today),
+            settings,
             closing: false,
             close_anyway: false,
         }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     fn receive(&mut self) {
@@ -131,7 +142,7 @@ impl App {
             Screen::Trips => self.trips.saved(),
             Screen::Periods => self.periods.saved(),
             Screen::ImportExport => self.files.saved(),
-            Screen::History => {}
+            Screen::History | Screen::Dashboard => {}
         }
     }
 
@@ -166,7 +177,7 @@ impl App {
                  Cancel, then open it again.",
             )),
             Screen::ImportExport => self.files.failed(error.to_string()),
-            Screen::History => {}
+            Screen::History | Screen::Dashboard => {}
         }
     }
 
@@ -174,6 +185,7 @@ impl App {
         self.load_error = None;
         self.edit.refresh(&data);
         self.trips.refresh(&data);
+        self.dashboard.refresh();
         self.periods.refresh(&data);
         self.files.refresh(&data);
         self.data = Some(data);
@@ -219,17 +231,58 @@ impl App {
         });
         ui.add_space(12.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        for (name, target) in MENU {
-            let selected = target == Some(self.screen);
-            let response = nav_item(ui, name, selected, target.is_some());
-            if let Some(screen) = target {
-                if response.clicked() && !selected {
-                    self.screen = screen;
-                    self.notice = None;
-                }
-            } else {
-                response.on_hover_text("Not built yet");
+        for (name, screen) in MENU {
+            let selected = screen == self.screen;
+            if nav_item(ui, name, selected).clicked() && !selected {
+                self.screen = screen;
+                self.notice = None;
             }
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            self.look(ui)
+        });
+    }
+
+    /// The quiet row at the bottom: font and light or dark.
+    fn look(&mut self, ui: &mut egui::Ui) {
+        let before = self.settings.clone();
+        ui.horizontal(|ui| {
+            let quiet = |text: &str| RichText::new(text).size(12.0).color(P.muted);
+            ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+            let picker = egui::ComboBox::from_id_salt("font")
+                .width(110.0)
+                .height(400.0) // all fonts at once, without scrolling
+                .selected_text(quiet(self.settings.font.label()))
+                .show_ui(ui, |ui| {
+                    for font in Font::ALL {
+                        ui.selectable_value(&mut self.settings.font, font, font.label());
+                    }
+                });
+            ui.ctx()
+                .accesskit_node_builder(picker.response.id, |node| node.set_label("Font"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let name = if self.settings.dark {
+                    "Light mode"
+                } else {
+                    "Dark mode"
+                };
+                let size = egui::vec2(28.0, 26.0);
+                let button = ui
+                    .add(egui::Button::new("").min_size(size))
+                    .on_hover_text(name);
+                widgets::theme_icon(ui, button.rect.center(), self.settings.dark);
+                ui.ctx()
+                    .accesskit_node_builder(button.id, |node| node.set_label(name));
+                if button.clicked() {
+                    self.settings.dark = !self.settings.dark;
+                }
+            });
+        });
+        if self.settings != before {
+            self.settings.save();
+            theme::apply(ui.ctx(), &self.settings);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -268,6 +321,10 @@ impl App {
             Screen::RepeatDay => self.repeat.show(ui, data, saving),
             Screen::Trips => self.trips.show(ui, data, saving),
             Screen::History => self.history.show(ui, data),
+            Screen::Dashboard => {
+                self.dashboard.show(ui, data);
+                None
+            }
             Screen::Periods => self.periods.show(ui, data, saving),
             Screen::ImportExport => self.files.show(ui, data, saving),
         };

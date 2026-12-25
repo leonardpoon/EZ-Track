@@ -203,7 +203,7 @@ impl EditDay {
                             format!("{} · {}", day.date.format("%a %d-%m-%y"), count(day.trips));
                         ui.scope(|ui| {
                             ui.set_height(36.0);
-                            if nav_item_sized(ui, &text, open == Some(day.date)).clicked() {
+                            if nav_item(ui, &text, open == Some(day.date)).clicked() {
                                 self.wanted = Some(day.date);
                             }
                         });
@@ -351,8 +351,4 @@ fn form_row(ui: &mut Ui, editor: &mut Editor, data: &Data) {
         Some(FormEvent::Cancel) => editor.form = None,
         None => {}
     }
-}
-
-fn nav_item_sized(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
-    nav_item(ui, text, selected, true)
 }

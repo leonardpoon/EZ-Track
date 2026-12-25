@@ -11,6 +11,7 @@ use eframe::egui::{Key, Modifiers, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use ez_track::Error;
 use ez_track::model::{DayEntry, Mode, Period, PeriodDetails, Trip, TripDetails};
+use ez_track::settings::Settings;
 use ez_track::store::{Backend, Data, Reply, Request};
 use ez_track::ui::App;
 use tokio::sync::mpsc as tokio_mpsc;
@@ -82,7 +83,9 @@ impl Window {
         let h = Harness::builder()
             .with_size([1280.0, 820.0])
             .wgpu()
-            .build_eframe(|cc| App::new(&cc.egui_ctx, backend, d("2026-12-25")));
+            .build_eframe(|cc| {
+                App::new(&cc.egui_ctx, backend, d("2026-12-25"), Settings::default())
+            });
         let mut w = Window {
             h,
             requests,
@@ -541,6 +544,119 @@ fn export_counts_months_by_cycle_and_years_by_date() {
     assert!(w.sees("1 year · 60 trips"));
     w.click("All time");
     assert!(w.sees("All time · 60 trips"));
+}
+
+#[test]
+fn the_dashboard_adds_up_and_filters_by_year() {
+    let mut w = Window::open();
+    w.click("Dashboard");
+    assert!(w.sees("$65.40") && w.sees("0 / 2") && w.sees("$32.70"));
+    assert!(w.sees("last 2 cycles") && w.sees("Clementi to Dover"));
+    assert!(w.sees("60% (36)") && w.sees("40% (24)"));
+    w.h.set_size([1280.0, 1560.0].into());
+    w.h.run();
+    w.shot("dashboard");
+    w.h.get_by_role_and_label(Role::ComboBox, "Year").click();
+    w.h.run();
+    w.click("2026");
+    assert!(w.sees("Monthly spending, 2026") && w.sees("Daily spending, 2026"));
+}
+
+/// Three years of made-up trips with two periods, to see the charts full.
+fn three_years() -> Data {
+    let mut trips = Vec::new();
+    for (i, date) in d("2024-04-20").iter_days().take(980).enumerate() {
+        let busy = [0, 4, 5, 3, 5, 4, 1][i % 7] + usize::from(i % 11 == 0) * 3;
+        for n in 0..if i % 97 > 88 { 0 } else { busy } {
+            let (mode, from, to, fare) = [
+                (
+                    Mode::Bus,
+                    "Opp Clementi Stn Exit A",
+                    "Suntec Convention Centre",
+                    "0.99",
+                ),
+                (Mode::Train, "Dover", "Buona Vista", "1.19"),
+                (Mode::Bus, "Buona Vista", "SIM", "1.09"),
+                (Mode::Train, "SIM", "Clementi", "1.52"),
+            ][(n + i / 60) % 4];
+            let number = trips.len() + 1;
+            let details = ride(mode, from, to, fare);
+            trips.push(Trip {
+                id: number as i32,
+                number,
+                date,
+                details,
+                created_at: None,
+            });
+        }
+    }
+    let period = |id, start: &str, end: Option<&str>, threshold: i64| Period {
+        id,
+        details: PeriodDetails {
+            start: d(start),
+            end: end.map(d),
+            reset_day: 3,
+            threshold: threshold.into(),
+            label: None,
+        },
+    };
+    let periods = vec![
+        period(1, "2024-04-03", Some("2026-07-02"), 81),
+        period(2, "2026-07-03", None, 122),
+    ];
+    Data::new(trips, periods)
+}
+
+#[test]
+fn the_dashboard_copes_with_years_of_trips() {
+    let mut w = Window::open();
+    w.reply(Reply::Loaded(Ok(three_years())));
+    w.click("Dashboard");
+    w.h.set_size([1280.0, 1560.0].into());
+    w.h.run();
+    assert!(w.sees("last 12 cycles"));
+    w.shot("dashboard-full");
+    w.click("Import and export");
+    w.shot("export-full");
+}
+
+#[test]
+fn every_screen_works_in_dark_mode_and_every_font() {
+    let mut w = Window::open();
+    w.click("Dark mode");
+    for (screen, shot) in [
+        ("Log a day", "dark-log"),
+        ("Edit a day", "dark-edit"),
+        ("Repeat a day", "dark-repeat"),
+        ("Trips", "dark-trips"),
+        ("History", "dark-history"),
+        ("Dashboard", "dark-dashboard"),
+        ("Concession periods", "dark-periods"),
+        ("Import and export", "dark-files"),
+    ] {
+        w.click(screen);
+        let height = if screen == "Dashboard" { 1560.0 } else { 820.0 };
+        w.h.set_size([1280.0, height].into());
+        w.h.run();
+        w.shot(shot);
+    }
+    w.click("Light mode");
+    w.click("Trips");
+    for font in [
+        "Apple",
+        "Google Sans",
+        "Roboto",
+        "Meta",
+        "OpenAI",
+        "Claude",
+        "Comic Sans",
+    ] {
+        w.h.get_by_role_and_label(Role::ComboBox, "Font").click();
+        w.h.run();
+        w.click(font);
+        assert_eq!(w.h.state().settings().font.label(), font);
+        w.shot(&format!("font-{font}"));
+    }
 }
 
 #[test]

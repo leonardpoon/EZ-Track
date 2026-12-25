@@ -2,9 +2,6 @@
 
 Replaces the Python CLI in the parent folder and uses the same database.
 
-Every screen in the menu works except Dashboard, which comes with dark mode and
-the font picker in the last step.
-
 Run it from this folder with `cargo run --release`. It reads `.env` from this
 folder, the parent folder, or next to the program. **Saving in the window writes
 to the database named there.**
@@ -15,11 +12,21 @@ to the database named there.**
 | `src/summary.rs` | Totals per cycle, per calendar year and overall |
 | `src/model.rs` | Trips and periods, and the rules they must pass |
 | `src/db.rs` | All reads and writes; each write is one transaction |
+| `src/insights.rs` | Dashboard figures |
+| `src/settings.rs` | The font and theme choice, saved in `%APPDATA%\EZ-Track\settings.txt` |
 | `src/files.rs` | Excel import and CSV export |
 | `src/places.rs` | Place-name suggestions |
 | `src/store.rs` | The loaded data, and the thread that talks to the database |
 | `src/ui/` | The window: one file per screen, plus shared widgets and colours |
 | `src/config.rs` | Settings from `.env` (same names as the CLI) |
+
+## Fonts
+
+Comic Sans is loaded from Windows, because it may not be shipped with the app;
+Comic Neue stands in for it elsewhere. The other fonts are unmodified copies from
+the [Google Fonts repository](https://github.com/google/fonts). Each one's
+licence is next to it in `assets/fonts`. "Google Sans" is a trademark of Google
+LLC, which is not connected with this app.
 
 ## Build folder
 
