@@ -38,7 +38,7 @@ how far you are from breaking even.
 ## Download
 
 Get `EZ-Track.exe` from the
-[releases page](https://github.com/leonardpoon/transit-concession-tracker/releases)
+[releases page](https://github.com/leonardpoon/EZ-Track/releases)
 and open it. There is nothing to install.
 
 The program is not code-signed, so Windows may show "Windows protected your PC".
@@ -53,8 +53,8 @@ You need [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build
 tools.
 
 ```powershell
-git clone -b sqlite https://github.com/leonardpoon/transit-concession-tracker.git
-cd transit-concession-tracker\rust-app
+git clone -b sqlite https://github.com/leonardpoon/EZ-Track.git
+cd EZ-Track\rust-app
 cargo run --release
 ```
 
