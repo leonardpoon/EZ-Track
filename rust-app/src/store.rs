@@ -1,6 +1,7 @@
 //! The loaded data, and a background thread that does all database work so
 //! the window never freezes.
 
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 
@@ -8,12 +9,11 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::config::DbConfig;
 use crate::cycles::CycleCalendar;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::model::{DayChange, DayEntry, NewTrip, Period, PeriodDetails, Trip, TripDetails};
-use crate::places::Places;
+use crate::places::PlaceBook;
 use crate::summary::{CycleSummary, history};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub struct Data {
     /// Oldest first.
     pub periods: Vec<Period>,
     pub calendar: CycleCalendar,
-    pub places: Places,
+    pub places: PlaceBook,
     /// Days that have trips, newest first.
     pub days: Vec<DayTotal>,
     /// Cycles that have trips, oldest first.
@@ -57,7 +57,7 @@ impl Data {
             history: history(&trips, &calendar),
             periods,
             calendar,
-            places: Places::new(&trips),
+            places: PlaceBook::new(&trips),
             days,
             trips,
         }
@@ -91,8 +91,9 @@ impl Data {
             if routes.len() == limit {
                 break;
             }
-            if !routes.contains(&trip.details) {
-                routes.push(trip.details.clone());
+            let route = self.places.tidy(&trip.details);
+            if !routes.contains(&route) {
+                routes.push(route);
             }
         }
         routes
@@ -140,8 +141,8 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// `wake` runs after each reply, so the window knows to redraw.
-    pub fn spawn(config: Result<DbConfig>, wake: impl Fn() + Send + 'static) -> Backend {
+    /// `path` is the database file; it is created if missing. `wake` runs after each reply, so the window knows to redraw.
+    pub fn spawn(path: Result<PathBuf>, wake: impl Fn() + Send + 'static) -> Backend {
         let (requests, mut inbox) = tokio_mpsc::unbounded_channel();
         let (outbox, replies) = mpsc::channel();
         thread::spawn(move || {
@@ -150,7 +151,7 @@ impl Backend {
                 .build()
                 .expect("could not start the database thread");
             runtime.block_on(async {
-                let mut worker = Worker { config, db: None };
+                let mut worker = Worker { path, db: None };
                 while let Some(request) = inbox.recv().await {
                     let reply = worker.handle(request).await;
                     if outbox.send(reply).is_err() {
@@ -165,7 +166,7 @@ impl Backend {
 }
 
 struct Worker {
-    config: Result<DbConfig>,
+    path: Result<PathBuf>,
     db: Option<Db>,
 }
 
@@ -207,11 +208,11 @@ impl Worker {
 
     async fn db(&mut self) -> Result<Db> {
         if self.db.is_none() {
-            let config = match &self.config {
-                Ok(config) => config,
+            let path = match &self.path {
+                Ok(path) => path,
                 Err(error) => return Err(Error::Config(error.to_string())),
             };
-            let db = Db::connect(config).await?;
+            let db = Db::open(path).await?;
             db.ensure_schema().await?;
             self.db = Some(db);
         }

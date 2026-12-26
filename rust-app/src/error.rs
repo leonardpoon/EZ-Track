@@ -3,7 +3,7 @@ pub enum Error {
     /// The input breaks a rule. The text is ready to show to the user.
     #[error("{0}")]
     Invalid(String),
-    /// Someone (another PC, the old CLI) changed the data since it was loaded.
+    /// Another copy of the app changed the data since it was loaded.
     #[error("These trips were changed somewhere else. Reload and try again.")]
     Conflict,
     #[error("Settings problem: {0}")]

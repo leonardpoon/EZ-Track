@@ -1,50 +1,72 @@
-//! Everything that talks to MySQL or TiDB. Each write is one transaction.
+//! Everything that talks to the SQLite file. Each write is one transaction.
+//!
+//! Money is stored as whole cents, because SQLite has no exact decimal type.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, Local, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlSslMode};
-use sqlx::{MySqlConnection, QueryBuilder};
+use rust_decimal::prelude::ToPrimitive;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, Transaction};
 
-use crate::config::DbConfig;
-use crate::cycles::{DEFAULT_RESET_DAY, LEGACY_THRESHOLD};
+use crate::cycles::{DEFAULT_RESET_DAY, NEW_PERIOD_THRESHOLD};
 use crate::error::{Error, Result, invalid};
 use crate::model::{DayChange, DayEntry, Mode, NewTrip, Period, PeriodDetails, Trip, TripDetails};
 
 const CREATE_TRIPS: &str = "
 CREATE TABLE IF NOT EXISTS trips (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  mode_of_transport ENUM('Bus','Train') NOT NULL,
-  starting_location VARCHAR(255) NOT NULL,
-  ending_location VARCHAR(255) NOT NULL,
-  total_price DECIMAL(10,2) NOT NULL,
-  date DATE NOT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mode_of_transport TEXT NOT NULL CHECK (mode_of_transport IN ('Bus', 'Train')),
+  starting_location TEXT NOT NULL,
+  ending_location TEXT NOT NULL,
+  fare_cents INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
 )";
 
 const CREATE_PERIODS: &str = "
 CREATE TABLE IF NOT EXISTS concession_periods (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  start_date DATE NOT NULL,
-  end_date DATE NULL,
-  cycle_reset_day INT NOT NULL,
-  threshold_amount DECIMAL(10,2) NOT NULL,
-  label VARCHAR(255) NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  start_date TEXT NOT NULL,
+  end_date TEXT NULL,
+  cycle_reset_day INTEGER NOT NULL,
+  threshold_cents INTEGER NOT NULL,
+  label TEXT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
 )";
 
 const INSERT_TRIP: &str = "INSERT INTO trips \
-  (mode_of_transport, starting_location, ending_location, total_price, date) \
+  (mode_of_transport, starting_location, ending_location, fare_cents, date) \
   VALUES (?, ?, ?, ?, ?)";
 
 const INSERT_PERIOD: &str = "INSERT INTO concession_periods \
-  (start_date, end_date, cycle_reset_day, threshold_amount, label) VALUES (?, ?, ?, ?, ?)";
+  (start_date, end_date, cycle_reset_day, threshold_cents, label) VALUES (?, ?, ?, ?, ?)";
 
 #[derive(Clone)]
 pub struct Db {
-    pool: MySqlPool,
+    pool: SqlitePool,
+}
+
+/// `EZTRACK_DB`, or `trips.db` in the user's own app folder.
+pub fn default_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("EZTRACK_DB") {
+        return Ok(path.into());
+    }
+    crate::settings::folder()
+        .map(|folder| folder.join("trips.db"))
+        .ok_or_else(|| Error::Config("no folder to keep the trips in was found".into()))
+}
+
+/// Amounts are checked to have at most 2 decimal places before they are saved.
+fn to_cents(amount: Decimal) -> i64 {
+    let cents = (amount * Decimal::ONE_HUNDRED).round();
+    cents.to_i64().expect("amounts are checked to be small")
+}
+
+fn from_cents(cents: i64) -> Decimal {
+    Decimal::new(cents, 2)
 }
 
 #[derive(sqlx::FromRow)]
@@ -53,7 +75,7 @@ struct TripRow {
     mode_of_transport: String,
     starting_location: String,
     ending_location: String,
-    total_price: Decimal,
+    fare_cents: i64,
     date: NaiveDate,
     created_at: Option<DateTime<Utc>>,
 }
@@ -70,7 +92,7 @@ impl TripRow {
             mode,
             from: self.starting_location.clone(),
             to: self.ending_location.clone(),
-            fare: self.total_price,
+            fare: from_cents(self.fare_cents),
         })
     }
 }
@@ -81,7 +103,7 @@ struct PeriodRow {
     start_date: NaiveDate,
     end_date: Option<NaiveDate>,
     cycle_reset_day: i32,
-    threshold_amount: Decimal,
+    threshold_cents: i64,
     label: Option<String>,
 }
 
@@ -97,7 +119,7 @@ impl PeriodRow {
                 start: self.start_date,
                 end: self.end_date,
                 reset_day,
-                threshold: self.threshold_amount,
+                threshold: from_cents(self.threshold_cents),
                 label: self.label,
             },
         })
@@ -105,26 +127,27 @@ impl PeriodRow {
 }
 
 impl Db {
-    /// Connects without changing anything in the database.
-    pub async fn connect(config: &DbConfig) -> Result<Db> {
-        let mut options = MySqlConnectOptions::new()
-            .host(&config.host)
-            .port(config.port)
-            .username(&config.user)
-            .password(&config.password)
-            .database(&config.database);
-        if config.ssl {
-            options = options.ssl_mode(MySqlSslMode::VerifyIdentity);
-            if let Some(ca) = &config.ssl_ca {
-                options = options.ssl_ca(ca);
-            }
+    /// Opens the file, or creates an empty one.
+    pub async fn open(path: &Path) -> Result<Db> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| {
+                Error::Config(format!("{} could not be created: {e}", folder.display()))
+            })?;
         }
-        let pool = MySqlPoolOptions::new()
-            .max_connections(3)
-            .acquire_timeout(Duration::from_secs(15))
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
             .connect_with(options)
             .await?;
         Ok(Db { pool })
+    }
+
+    /// Takes the write lock at once, so what a write checks cannot change
+    /// before it is done, even with the app open twice.
+    async fn write(&self) -> Result<Transaction<'static, Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
     pub async fn close(&self) {
@@ -136,18 +159,18 @@ impl Db {
         sqlx::query(CREATE_TRIPS).execute(&self.pool).await?;
         sqlx::query(CREATE_PERIODS).execute(&self.pool).await?;
 
-        let mut tx = self.pool.begin().await?;
-        if load_periods(&mut tx, true).await?.is_empty() {
-            let start: NaiveDate =
-                sqlx::query_scalar("SELECT COALESCE(MIN(date), CURRENT_DATE()) FROM trips")
-                    .fetch_one(&mut *tx)
-                    .await?;
+        let mut tx = self.write().await?;
+        if load_periods(&mut tx).await?.is_empty() {
+            let first: Option<NaiveDate> = sqlx::query_scalar("SELECT MIN(date) FROM trips")
+                .fetch_one(&mut *tx)
+                .await?;
+            let start = first.unwrap_or_else(|| Local::now().date_naive());
             let seed = PeriodDetails {
                 start,
                 end: None,
                 reset_day: DEFAULT_RESET_DAY,
-                threshold: LEGACY_THRESHOLD,
-                label: Some("Legacy concession".into()),
+                threshold: NEW_PERIOD_THRESHOLD,
+                label: Some("Monthly concession".into()),
             };
             insert_period(&mut tx, &seed).await?;
         }
@@ -158,7 +181,7 @@ impl Db {
     /// Every trip in (date, id) order, numbered for display. No row limit.
     pub async fn trips(&self) -> Result<Vec<Trip>> {
         let rows: Vec<TripRow> = sqlx::query_as(
-            "SELECT id, mode_of_transport, starting_location, ending_location, total_price, \
+            "SELECT id, mode_of_transport, starting_location, ending_location, fare_cents, \
              date, created_at FROM trips ORDER BY date, id",
         )
         .fetch_all(&self.pool)
@@ -179,7 +202,7 @@ impl Db {
 
     /// Every period, oldest first.
     pub async fn periods(&self) -> Result<Vec<Period>> {
-        load_periods(&mut *self.pool.acquire().await?, false).await
+        load_periods(&mut *self.pool.acquire().await?).await
     }
 
     /// Adds many trips at once (repeat a day, import). All or nothing.
@@ -193,17 +216,17 @@ impl Db {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         for chunk in trips.chunks(500) {
             QueryBuilder::new(
                 "INSERT INTO trips (mode_of_transport, starting_location, ending_location, \
-                 total_price, date) ",
+                 fare_cents, date) ",
             )
             .push_values(chunk, |mut row, trip| {
                 row.push_bind(trip.details.mode.as_str())
                     .push_bind(&trip.details.from)
                     .push_bind(&trip.details.to)
-                    .push_bind(trip.details.fare)
+                    .push_bind(to_cents(trip.details.fare))
                     .push_bind(trip.date);
             })
             .build()
@@ -221,16 +244,15 @@ impl Db {
     /// nothing is written and the result is `Error::Conflict`.
     ///
     /// Order within a day is by id, so the entries are written onto the day's
-    /// ids in ascending order. This runs on every save, not only when a trip is
-    /// inserted in the middle, because TiDB can give a new row a lower id than
-    /// an existing one.
+    /// ids in ascending order. A new row always gets the highest id, so without
+    /// this a trip added in the middle would show up last.
     pub async fn save_day(
         &self,
         date: NaiveDate,
         original: &[DayEntry],
         entries: &[DayEntry],
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         write_day(&mut tx, date, original, entries).await?;
         tx.commit().await?;
         Ok(())
@@ -238,7 +260,7 @@ impl Db {
 
     /// Saves several days like `save_day`, all or nothing.
     pub async fn save_days(&self, days: &[DayChange]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         for day in days {
             write_day(&mut tx, day.date, &day.original, &day.entries).await?;
         }
@@ -254,7 +276,7 @@ impl Db {
         details: &TripDetails,
     ) -> Result<()> {
         let details = details.validated()?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         lock_unchanged(&mut tx, original).await?;
         update_trip_row(&mut tx, original.id, date, &details).await?;
         tx.commit().await?;
@@ -262,7 +284,7 @@ impl Db {
     }
 
     pub async fn delete_trip(&self, original: &Trip) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write().await?;
         lock_unchanged(&mut tx, original).await?;
         sqlx::query("DELETE FROM trips WHERE id = ?")
             .bind(original.id)
@@ -281,8 +303,8 @@ impl Db {
         }
         .validated()?;
         let start = new.start;
-        let mut tx = self.pool.begin().await?;
-        let mut others = load_periods(&mut tx, true).await?;
+        let mut tx = self.write().await?;
+        let mut others = load_periods(&mut tx).await?;
         if let Some(open) = others.iter_mut().find(|p| p.details.end.is_none()) {
             if start <= open.details.start {
                 return invalid("The new period must start after the active period's start date.");
@@ -304,20 +326,20 @@ impl Db {
     pub async fn update_period(&self, original: &Period, details: &PeriodDetails) -> Result<()> {
         let id = original.id;
         let details = details.validated()?;
-        let mut tx = self.pool.begin().await?;
-        let periods = load_periods(&mut tx, true).await?;
+        let mut tx = self.write().await?;
+        let periods = load_periods(&mut tx).await?;
         if !periods.contains(original) {
             return Err(Error::Conflict);
         }
         check_overlap(&details, periods.iter().filter(|p| p.id != id))?;
         sqlx::query(
             "UPDATE concession_periods SET start_date = ?, end_date = ?, cycle_reset_day = ?, \
-             threshold_amount = ?, label = ? WHERE id = ?",
+             threshold_cents = ?, label = ? WHERE id = ?",
         )
         .bind(details.start)
         .bind(details.end)
         .bind(details.reset_day as i32)
-        .bind(details.threshold)
+        .bind(to_cents(details.threshold))
         .bind(&details.label)
         .bind(id)
         .execute(&mut *tx)
@@ -327,24 +349,22 @@ impl Db {
     }
 }
 
-async fn load_periods(conn: &mut MySqlConnection, lock: bool) -> Result<Vec<Period>> {
-    let sql = if lock {
-        "SELECT id, start_date, end_date, cycle_reset_day, threshold_amount, label \
-         FROM concession_periods ORDER BY start_date, id FOR UPDATE"
-    } else {
-        "SELECT id, start_date, end_date, cycle_reset_day, threshold_amount, label \
-         FROM concession_periods ORDER BY start_date, id"
-    };
-    let rows: Vec<PeriodRow> = sqlx::query_as(sql).fetch_all(conn).await?;
+async fn load_periods(conn: &mut SqliteConnection) -> Result<Vec<Period>> {
+    let rows: Vec<PeriodRow> = sqlx::query_as(
+        "SELECT id, start_date, end_date, cycle_reset_day, threshold_cents, label \
+         FROM concession_periods ORDER BY start_date, id",
+    )
+    .fetch_all(conn)
+    .await?;
     rows.into_iter().map(PeriodRow::into_period).collect()
 }
 
-async fn insert_period(conn: &mut MySqlConnection, period: &PeriodDetails) -> Result<()> {
+async fn insert_period(conn: &mut SqliteConnection, period: &PeriodDetails) -> Result<()> {
     sqlx::query(INSERT_PERIOD)
         .bind(period.start)
         .bind(period.end)
         .bind(period.reset_day as i32)
-        .bind(period.threshold)
+        .bind(to_cents(period.threshold))
         .bind(&period.label)
         .execute(conn)
         .await?;
@@ -367,11 +387,11 @@ fn check_overlap<'a>(new: &PeriodDetails, others: impl Iterator<Item = &'a Perio
     Ok(())
 }
 
-/// Locks a trip's row and checks it still has the values the user was shown.
-async fn lock_unchanged(conn: &mut MySqlConnection, original: &Trip) -> Result<()> {
+/// Checks a trip still has the values the user was shown.
+async fn lock_unchanged(conn: &mut SqliteConnection, original: &Trip) -> Result<()> {
     let row: Option<TripRow> = sqlx::query_as(
-        "SELECT id, mode_of_transport, starting_location, ending_location, total_price, \
-         date, created_at FROM trips WHERE id = ? FOR UPDATE",
+        "SELECT id, mode_of_transport, starting_location, ending_location, fare_cents, \
+         date, created_at FROM trips WHERE id = ?",
     )
     .bind(original.id)
     .fetch_optional(conn)
@@ -383,19 +403,19 @@ async fn lock_unchanged(conn: &mut MySqlConnection, original: &Trip) -> Result<(
 }
 
 async fn update_trip_row(
-    conn: &mut MySqlConnection,
+    conn: &mut SqliteConnection,
     id: i32,
     date: NaiveDate,
     details: &TripDetails,
 ) -> Result<()> {
     sqlx::query(
         "UPDATE trips SET mode_of_transport = ?, starting_location = ?, ending_location = ?, \
-         total_price = ?, date = ? WHERE id = ?",
+         fare_cents = ?, date = ? WHERE id = ?",
     )
     .bind(details.mode.as_str())
     .bind(&details.from)
     .bind(&details.to)
-    .bind(details.fare)
+    .bind(to_cents(details.fare))
     .bind(date)
     .bind(id)
     .execute(conn)
@@ -404,7 +424,7 @@ async fn update_trip_row(
 }
 
 async fn write_day(
-    conn: &mut MySqlConnection,
+    conn: &mut SqliteConnection,
     date: NaiveDate,
     original: &[DayEntry],
     entries: &[DayEntry],
@@ -437,8 +457,8 @@ async fn write_day(
     }
 
     let rows: Vec<TripRow> = sqlx::query_as(
-        "SELECT id, mode_of_transport, starting_location, ending_location, total_price, \
-         date, created_at FROM trips WHERE date = ? ORDER BY id FOR UPDATE",
+        "SELECT id, mode_of_transport, starting_location, ending_location, fare_cents, \
+         date, created_at FROM trips WHERE date = ? ORDER BY id",
     )
     .bind(date)
     .fetch_all(&mut *conn)
@@ -464,11 +484,11 @@ async fn write_day(
                 .bind(details.mode.as_str())
                 .bind(&details.from)
                 .bind(&details.to)
-                .bind(details.fare)
+                .bind(to_cents(details.fare))
                 .bind(date)
                 .execute(&mut *conn)
                 .await?;
-            let id = i32::try_from(done.last_insert_id())
+            let id = i32::try_from(done.last_insert_rowid())
                 .map_err(|_| Error::Invalid("The database has run out of trip ids.".into()))?;
             stored.insert(id, details.clone());
         }

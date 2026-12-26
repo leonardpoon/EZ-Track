@@ -9,6 +9,7 @@ use super::trip_form::{FormEvent, TripForm, place_field, text_field};
 use super::widgets::*;
 use super::{Action, count, long_date, money};
 use crate::model::{Mode, Trip};
+use crate::names;
 use crate::store::{Data, Request};
 
 const COLUMNS: [f32; 5] = [120.0, 64.0, 0.0, 0.0, 70.0];
@@ -35,16 +36,20 @@ impl Filters {
     /// Positions of the matching trips, newest first. A date box that is not
     /// a valid date is ignored; the screen says so.
     fn apply(&self, trips: &[Trip]) -> Vec<usize> {
-        let place = self.place.trim().to_lowercase();
+        let place = names::clean(&self.place).to_lowercase();
+        let place_key = names::key(&self.place);
+        // Any spelling of the place counts, so "Park" also finds "Pk".
+        let here = |name: &str| {
+            name.to_lowercase().contains(&place)
+                || (!place_key.is_empty() && names::key(name).contains(&place_key))
+        };
         let from = Self::date(&self.from).unwrap_or(None);
         let to = Self::date(&self.to).unwrap_or(None);
         let matches = |t: &Trip| {
             self.mode.is_none_or(|m| m == t.details.mode)
                 && from.is_none_or(|d| t.date >= d)
                 && to.is_none_or(|d| t.date <= d)
-                && (place.is_empty()
-                    || t.details.from.to_lowercase().contains(&place)
-                    || t.details.to.to_lowercase().contains(&place))
+                && (place.is_empty() || here(&t.details.from) || here(&t.details.to))
         };
         (0..trips.len())
             .rev()
@@ -209,7 +214,9 @@ impl Trips {
                 id,
                 "Location",
                 &mut self.filters.place,
-                &data.places,
+                self.filters
+                    .mode
+                    .map_or(&data.places.all, |mode| data.places.of(mode)),
                 false,
                 false,
             );

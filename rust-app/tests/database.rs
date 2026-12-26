@@ -1,60 +1,41 @@
-//! Tests against a real, throwaway database. They only ever connect to
-//! 127.0.0.1 and never read `.env`, so they cannot touch real trips.
-//! See README.md for how to start the databases.
+//! Tests against real, throwaway database files in the temp folder.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::NaiveDate;
 use ez_track::Error;
-use ez_track::config::DbConfig;
 use ez_track::db::Db;
 use ez_track::model::{DayChange, DayEntry, Mode, NewTrip, PeriodDetails, Trip, TripDetails};
 use ez_track::store::{Backend, Reply, Request};
-use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, SqliteConnection};
 
 struct TestDb {
     db: Db,
-    config: DbConfig,
-}
-
-fn config(database: &str) -> DbConfig {
-    let var = |key: &str, default: &str| std::env::var(key).unwrap_or(default.into());
-    DbConfig {
-        host: "127.0.0.1".into(),
-        port: var("EZTRACK_TEST_PORT", "33306").parse().unwrap(),
-        user: "root".into(),
-        password: var("EZTRACK_TEST_PASSWORD", "test"),
-        database: database.into(),
-        ssl: false,
-        ssl_ca: None,
-    }
+    path: PathBuf,
 }
 
 impl TestDb {
     async fn new() -> TestDb {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let config = config(&format!("eztrack_test_{}_{n}", std::process::id()));
-        let mut admin = MySqlConnection::connect(&url("mysql")).await.unwrap();
-        run(&mut admin, format!("CREATE DATABASE {}", config.database)).await;
-        let db = Db::connect(&config).await.unwrap();
-        TestDb { db, config }
+        let folder = std::env::temp_dir().join(format!("eztrack-db-{}-{n}", std::process::id()));
+        let path = folder.join("trips.db");
+        let db = Db::open(&path).await.unwrap();
+        TestDb { db, path }
     }
 
-    /// A second connection, standing in for another computer.
-    async fn raw(&self) -> MySqlConnection {
-        MySqlConnection::connect(&url(&self.config.database))
-            .await
-            .unwrap()
+    /// A second connection, standing in for another copy of the app.
+    async fn raw(&self) -> SqliteConnection {
+        let options = SqliteConnectOptions::new().filename(&self.path);
+        options.connect().await.unwrap()
     }
 
     async fn drop(self) {
-        run(
-            &mut self.raw().await,
-            format!("DROP DATABASE {}", self.config.database),
-        )
-        .await;
         self.db.close().await;
+        // The background thread may still hold the file; it is only a temp file.
+        let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
     }
 
     async fn day(&self, date: NaiveDate) -> Vec<Trip> {
@@ -68,16 +49,8 @@ impl TestDb {
     }
 }
 
-fn url(database: &str) -> String {
-    let c = config(database);
-    format!(
-        "mysql://{}:{}@{}:{}/{database}",
-        c.user, c.password, c.host, c.port
-    )
-}
-
-async fn run(conn: &mut MySqlConnection, sql: String) {
-    sqlx::query(AssertSqlSafe(sql)).execute(conn).await.unwrap();
+async fn run(conn: &mut SqliteConnection, sql: &'static str) {
+    sqlx::query(sql).execute(conn).await.unwrap();
 }
 
 fn d(text: &str) -> NaiveDate {
@@ -122,11 +95,10 @@ fn route(trips: &[Trip]) -> Vec<&str> {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
-async fn schema_seeds_one_legacy_period_from_the_first_trip() {
+async fn schema_seeds_one_period_from_the_first_trip() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
-    run(&mut t.raw().await, "DELETE FROM concession_periods".into()).await;
+    run(&mut t.raw().await, "DELETE FROM concession_periods").await;
     t.db.insert_trips(&[
         NewTrip {
             date: d("2024-05-09"),
@@ -146,13 +118,12 @@ async fn schema_seeds_one_legacy_period_from_the_first_trip() {
     assert_eq!(periods.len(), 1);
     let p = &periods[0].details;
     assert_eq!((p.start, p.end, p.reset_day), (d("2024-01-20"), None, 3));
-    assert_eq!(p.threshold, "81.00".parse().unwrap());
-    assert_eq!(p.label.as_deref(), Some("Legacy concession"));
+    assert_eq!(p.threshold, "122.00".parse().unwrap());
+    assert_eq!(p.label.as_deref(), Some("Monthly concession"));
     t.drop().await;
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn trips_have_no_row_limit_and_are_numbered_by_date() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
@@ -196,7 +167,6 @@ async fn trips_have_no_row_limit_and_are_numbered_by_date() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn save_day_inserts_edits_deletes_and_reorders_together() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
@@ -238,44 +208,31 @@ async fn save_day_inserts_edits_deletes_and_reorders_together() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
-async fn save_day_keeps_order_when_a_new_id_is_lower() {
-    // TiDB hands out ids in blocks per server, so this can really happen.
+async fn everything_is_still_there_after_reopening() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
-    let mut raw = t.raw().await;
-    let version: String = sqlx::query_scalar("SELECT VERSION()")
-        .fetch_one(&mut raw)
-        .await
-        .unwrap();
-    if !version.contains("TiDB") {
-        println!("skipped: MySQL never hands out a lower id");
-        return t.drop().await;
-    }
-    let day = d("2026-12-24");
-    run(
-        &mut raw,
-        "INSERT INTO trips VALUES (900, 'Bus', 'First', 'x', 1, '2026-12-24', NOW())".into(),
-    )
-    .await;
-    run(
-        &mut raw,
-        "ALTER TABLE trips FORCE AUTO_INCREMENT = 5".into(),
-    )
-    .await;
+    let fares = ["0", "0.07", "1.19", "99999999.99"].map(|fare| NewTrip {
+        date: d("2026-12-24"),
+        details: ride("Clementi 金文泰", "Dover", fare),
+    });
+    t.db.insert_trips(&fares).await.unwrap();
+    t.db.add_period(&period("2027-02-03", None)).await.unwrap();
+    let (trips, periods) = (t.db.trips().await.unwrap(), t.db.periods().await.unwrap());
+    t.db.close().await;
 
-    let old = entries(&t.day(day).await);
-    let mut new = old.clone();
-    new.push(added(ride("Second", "x", "1")));
-    t.db.save_day(day, &old, &new).await.unwrap();
-    let after = t.day(day).await;
-    assert_eq!(route(&after), ["First", "Second"]);
-    assert!(after[0].id < 900, "the test must really produce a lower id");
+    let db = Db::open(&t.path).await.unwrap();
+    db.ensure_schema().await.unwrap();
+    assert_eq!(db.trips().await.unwrap(), trips);
+    assert_eq!(db.periods().await.unwrap(), periods);
+    for (trip, new) in trips.iter().zip(&fares) {
+        assert_eq!(trip.details, new.details);
+        assert!(trip.created_at.is_some());
+    }
+    db.close().await;
     t.drop().await;
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn save_day_refuses_stale_or_invalid_input_and_writes_nothing() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
@@ -304,7 +261,7 @@ async fn save_day_refuses_stale_or_invalid_input_and_writes_nothing() {
     ));
     assert_eq!(t.day(day).await, loaded);
 
-    // Another computer adds a trip after this day was loaded.
+    // Another copy of the app adds a trip after this day was loaded.
     t.db.insert_trips(&[NewTrip {
         date: day,
         details: ride("Elsewhere", "x", "3"),
@@ -327,15 +284,14 @@ async fn save_day_refuses_stale_or_invalid_input_and_writes_nothing() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn save_day_leaves_untouched_old_rows_alone() {
-    // The CLI's Excel import could store a negative fare.
+    // A file edited by hand could hold a negative fare.
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
     let day = d("2026-12-24");
     run(
         &mut t.raw().await,
-        "INSERT INTO trips VALUES (1, 'Bus', 'Old', 'x', -1.79, '2026-12-24', NOW())".into(),
+        "INSERT INTO trips VALUES (1, 'Bus', 'Old', 'x', -179, '2026-12-24', CURRENT_TIMESTAMP)",
     )
     .await;
     let old = entries(&t.day(day).await);
@@ -346,7 +302,6 @@ async fn save_day_leaves_untouched_old_rows_alone() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn single_trip_update_and_delete() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
@@ -382,13 +337,12 @@ async fn single_trip_update_and_delete() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn periods_close_the_active_one_and_never_overlap() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();
     run(
         &mut t.raw().await,
-        "UPDATE concession_periods SET start_date = '2024-01-03'".into(),
+        "UPDATE concession_periods SET start_date = '2024-01-03'",
     )
     .await;
     let label = Some(" Adult ".to_string());
@@ -435,10 +389,9 @@ async fn periods_close_the_active_one_and_never_overlap() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn the_background_thread_loads_and_saves() {
     let t = TestDb::new().await;
-    let backend = Backend::spawn(Ok(t.config.clone()), || {});
+    let backend = Backend::spawn(Ok(t.path.clone()), || {});
     let wait = || {
         backend
             .replies
@@ -470,7 +423,7 @@ async fn the_background_thread_loads_and_saves() {
         panic!("could not save")
     };
     assert_eq!((data.day(day).len(), data.days.len()), (1, 1));
-    assert_eq!(data.places.find("clementi"), Some("Clementi"));
+    assert_eq!(data.places.all.find("clementi"), Some("Clementi"));
     assert_eq!(data.recent_routes(5), [ride("Clementi", "Dover", "0.99")]);
 
     // The same save again is refused, and the reply carries the current trips.
@@ -487,7 +440,6 @@ async fn the_background_thread_loads_and_saves() {
 }
 
 #[tokio::test]
-#[ignore = "needs a local test database"]
 async fn several_days_save_together_or_not_at_all() {
     let t = TestDb::new().await;
     t.db.ensure_schema().await.unwrap();

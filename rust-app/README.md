@@ -1,16 +1,24 @@
-# EZ-Track (Rust desktop app)
+# EZ-Track (SQLite version)
 
-Replaces the Python CLI in the parent folder and uses the same database.
+A Windows desktop app that logs bus and train trips in Singapore and shows
+whether a monthly concession pass pays for itself. Written in Rust with egui.
 
-Run it from this folder with `cargo run --release`. It looks for `.env` in the
-current folder, the program's folder, and the folder above each.
+It needs no server, account or internet connection. Trips are kept in one file,
+`%APPDATA%\EZ-Track\trips.db`, which is created the first time the app starts.
+Copy that file to back up your trips. Set `EZTRACK_DB` to use another file.
 
-To make a release, run `cargo build --release` and copy `ez-track.exe` from the
-build folder to `dist\rust-app.exe`. The database login is not inside the file:
-on another computer, put a `.env` next to it.
+Run it from this folder with `cargo run --release`. The finished program is
+`ez-track.exe` in the build folder. It holds no trips and no login, so it can be
+shared. To keep your Windows user name out of it too, build it in PowerShell with:
 
-**Saving in the window writes
-to the database named there.**
+```powershell
+$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+cargo build --release
+Remove-Item Env:RUSTFLAGS
+```
+
+A new file starts with one concession period: $122, resetting on the 3rd. Change
+it under Concession periods.
 
 | File | What it holds |
 | --- | --- |
@@ -24,7 +32,7 @@ to the database named there.**
 | `src/places.rs` | Place-name suggestions |
 | `src/store.rs` | The loaded data, and the thread that talks to the database |
 | `src/ui/` | The window: one file per screen, plus shared widgets and colours |
-| `src/config.rs` | Settings from `.env` (same names as the CLI) |
+| `src/names.rs` | Tidies place names before they are saved, and matches spellings of the same place |
 
 ## Fonts
 
@@ -41,26 +49,10 @@ Build output should stay out of OneDrive. On each computer, create
 
 ```toml
 [build]
-target-dir = "C:/Users/<you>/AppData/Local/ez-track/target"
+target-dir = "C:/Users/<you>/AppData/Local/ez-track-sqlite/target"
 ```
 
 ## Tests
 
-`cargo test` runs the rule and window tests and needs no database. Set
-`EZTRACK_SHOTS` to a folder to also save pictures of the screens.
-
-The database tests need throwaway servers. They only connect to 127.0.0.1 and
-never read `.env`. In PowerShell:
-
-```powershell
-docker run -d --rm --name eztrack-test-mysql -p 127.0.0.1:33306:3306 --tmpfs /var/lib/mysql -e MYSQL_ROOT_PASSWORD=test mysql:8.0
-docker run -d --rm --name eztrack-test-tidb -p 127.0.0.1:34000:4000 pingcap/tidb:v8.5.3
-
-cargo test --test database -- --ignored        # MySQL
-
-$env:EZTRACK_TEST_PORT = "34000"; $env:EZTRACK_TEST_PASSWORD = ""
-cargo test --test database -- --ignored        # TiDB
-```
-
-`cargo run --example check_live` prints totals from the database in `.env`. It
-only reads.
+`cargo test` runs everything. The database tests use throwaway files in the temp
+folder. Set `EZTRACK_SHOTS` to a folder to also save pictures of the screens.

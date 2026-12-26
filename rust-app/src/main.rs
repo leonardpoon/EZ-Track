@@ -2,7 +2,7 @@
 
 use chrono::Local;
 use eframe::egui::ViewportBuilder;
-use ez_track::config::DbConfig;
+use ez_track::db;
 use ez_track::settings::Settings;
 use ez_track::store::Backend;
 use ez_track::ui::App;
@@ -25,7 +25,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let settings = Settings::load(Settings::default_path());
             let ctx = cc.egui_ctx.clone();
-            let backend = Backend::spawn(DbConfig::load(), move || ctx.request_repaint());
+            let backend = Backend::spawn(db::default_path(), move || ctx.request_repaint());
             Ok(Box::new(App::new(
                 &cc.egui_ctx,
                 backend,

@@ -13,6 +13,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use crate::cycles::CycleCalendar;
 use crate::error::{Error, Result, invalid};
 use crate::model::{Mode, NewTrip, Trip, TripDetails};
+use crate::names;
 
 const HEADER: &str = "Mode of Transport";
 const SKIP_SHEETS: [&str; 4] = ["data entry", "summary", "overview", "dashboard"];
@@ -121,15 +122,19 @@ fn read_date(cell: Option<&Cell>) -> std::result::Result<NaiveDate, String> {
 }
 
 /// Which of the new trips look already saved: same date, mode, places and fare.
-/// Two equal trips on a day need two saved ones to both count.
+/// Two equal trips on a day need two saved ones to both count. Other spellings
+/// of a place count as the same place.
 pub fn already_saved(new: &[NewTrip], saved: &[Trip]) -> Vec<bool> {
     let dates: HashSet<NaiveDate> = new.iter().map(|t| t.date).collect();
-    let mut left = HashMap::<(NaiveDate, &TripDetails), usize>::new();
+    let same = |date: NaiveDate, d: &TripDetails| {
+        (date, d.mode, names::key(&d.from), names::key(&d.to), d.fare)
+    };
+    let mut left = HashMap::<_, usize>::new();
     for trip in saved.iter().filter(|t| dates.contains(&t.date)) {
-        *left.entry((trip.date, &trip.details)).or_default() += 1;
+        *left.entry(same(trip.date, &trip.details)).or_default() += 1;
     }
     new.iter()
-        .map(|trip| match left.get_mut(&(trip.date, &trip.details)) {
+        .map(|trip| match left.get_mut(&same(trip.date, &trip.details)) {
             Some(n) if *n > 0 => {
                 *n -= 1;
                 true

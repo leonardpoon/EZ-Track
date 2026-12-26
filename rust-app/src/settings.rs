@@ -80,11 +80,16 @@ impl Settings {
     }
 
     pub fn default_path() -> Option<PathBuf> {
-        let folder = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(folder.join("EZ-Track").join("settings.txt"))
+        Some(folder()?.join("settings.txt"))
     }
+}
+
+/// Where this user's EZ-Track files are kept.
+pub fn folder() -> Option<PathBuf> {
+    let folder = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(folder.join("EZ-Track"))
 }
 
 #[cfg(test)]
