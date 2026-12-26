@@ -9,10 +9,11 @@ Copy that file to back up your trips. Set `EZTRACK_DB` to use another file.
 
 Run it from this folder with `cargo run --release`. The finished program is
 `ez-track.exe` in the build folder. It holds no trips and no login, so it can be
-shared. To keep your Windows user name out of it too, build it in PowerShell with:
+shared. To also keep your Windows user name out of it, and to run on PCs without the Visual
+C++ runtime, build it in PowerShell with:
 
 ```powershell
-$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ -C target-feature=+crt-static"
 cargo build --release
 Remove-Item Env:RUSTFLAGS
 ```
@@ -33,6 +34,12 @@ it under Concession periods.
 | `src/store.rs` | The loaded data, and the thread that talks to the database |
 | `src/ui/` | The window: one file per screen, plus shared widgets and colours |
 | `src/names.rs` | Tidies place names before they are saved, and matches spellings of the same place |
+
+## Sample trips and screenshots
+
+`cargo run --example demo` writes `demo.db`, with two years of invented trips. Set
+`EZTRACK_DB` to it to open it. `cargo run --example screenshots` then redraws the
+pictures in `../docs`.
 
 ## Fonts
 
