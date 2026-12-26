@@ -58,7 +58,7 @@ impl Figures {
         let in_year = |d: &&DayTotal| year.is_none_or(|y| d.date.year() == y);
         Figures {
             year,
-            overall: Overall::new(&data.history, &data.trips),
+            overall: Overall::new(&data.history, trips, year),
             cycles,
             modes: trips.iter().collect(),
             routes: insights::top_routes(trips, 5),
@@ -103,7 +103,7 @@ impl Dashboard {
             title(
                 ui,
                 "Dashboard",
-                "The year filter applies to the charts, not to the totals.",
+                "Spent and trips use the calendar year. Saved, covered and average use cycles starting in it.",
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let name = |y: Option<i32>| y.map_or("All years".into(), |y| y.to_string());

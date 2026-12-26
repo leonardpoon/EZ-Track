@@ -1,21 +1,25 @@
 //! Home screen: every trip for one date, saved together.
 
-use chrono::{Days, NaiveDate};
+use chrono::{Days, Local, NaiveDate};
 use eframe::egui::{self, Align, Id, Layout, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
 use rust_decimal::Decimal;
 
 use super::theme::{P, bold, muted};
-use super::trip_form::{FormEvent, TripForm};
+use super::trip_form::{FARE_SIZE, FormEvent, TripForm};
 use super::widgets::*;
 use super::{Action, count, discard_button, long_date, money};
 use crate::model::{DayEntry, TripDetails};
 use crate::store::{Data, Request};
 use crate::summary::cycle_summary;
 
-const COLUMNS: [f32; 6] = [16.0, 64.0, 0.0, 0.0, 70.0, 78.0];
+/// Grip, mode, from, to, fare, buttons. The entry row uses the same ones, so
+/// its boxes line up with the headings.
+const COLUMNS: [f32; 6] = [16.0, 108.0, 0.0, 0.0, 150.0, 78.0];
 
 pub struct LogDay {
     date: NaiveDate,
+    /// The date when the window opened, and the computer's date at that moment.
+    opened: (NaiveDate, NaiveDate),
     /// New trips, not saved yet. They follow the date when it is changed.
     rows: Vec<TripDetails>,
     form: TripForm,
@@ -27,11 +31,18 @@ impl LogDay {
     pub fn new(today: NaiveDate) -> LogDay {
         LogDay {
             date: today,
+            opened: (today, Local::now().date_naive()),
             rows: Vec::new(),
             form: TripForm::new("log"),
             error: None,
             choosing: false,
         }
+    }
+
+    /// Moves on at midnight if the window stays open.
+    fn today(&self) -> NaiveDate {
+        let (today, clock) = self.opened;
+        today + (Local::now().date_naive() - clock)
     }
 
     pub fn unsaved(&self) -> bool {
@@ -66,6 +77,13 @@ impl LogDay {
                         .clicked()
                     {
                         self.date = self.date - Days::new(1);
+                    }
+                    let today = self.today();
+                    if secondary(ui, "Today", self.date != today)
+                        .on_hover_text("Back to today")
+                        .clicked()
+                    {
+                        self.date = today;
                     }
                 });
             });
@@ -136,7 +154,12 @@ impl LogDay {
             }
 
             ui.separator();
-            if let Some(FormEvent::Submit(details)) = self.form.show(ui, &data.places, "Add", false)
+            let lay = |row| {
+                let [_, mode, from, to, fare, end] = columns(row, COLUMNS);
+                [mode, from, to, fare, end]
+            };
+            if let Some(FormEvent::Submit(details)) =
+                self.form.show(ui, &data.places, "Add", false, lay)
             {
                 self.rows.push(details);
                 self.form.clear();
@@ -250,7 +273,7 @@ impl LogDay {
                 });
             if let Some(date) = picked {
                 self.rows
-                    .extend(data.day(date).iter().map(|t| t.details.clone()));
+                    .extend(data.day(date).iter().map(|t| data.places.tidy(&t.details)));
             }
             picked.is_some() | secondary(ui, "Cancel", true).clicked()
         });
@@ -270,7 +293,7 @@ fn trip_row(ui: &mut Ui, trip: &TripDetails, end: impl FnOnce(&mut Ui, egui::Rec
     for (rect, text) in [(from, &trip.from), (to, &trip.to)] {
         cell(ui, rect, |ui| ui.add(egui::Label::new(text).truncate()));
     }
-    cell(ui, fare, |ui| ui.label(money(trip.fare)));
+    cell(ui, fare, |ui| ui.label(bold(money(trip.fare), FARE_SIZE)));
     cell(ui, last, |ui| end(ui, grip));
     row
 }

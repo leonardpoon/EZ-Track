@@ -5,9 +5,19 @@ Replaces the Python CLI in the parent folder and uses the same database.
 Run it from this folder with `cargo run --release`. It looks for `.env` in the
 current folder, the program's folder, and the folder above each.
 
-To make a release, run `cargo build --release` and copy `ez-track.exe` from the
-build folder to `dist\rust-app.exe`. The database login is not inside the file:
-on another computer, put a `.env` next to it.
+To make a release, raise `version` in `Cargo.toml`, then in PowerShell:
+
+```powershell
+$env:EZTRACK_BUNDLE_ENV = (Resolve-Path ..\.env).Path
+cargo build --release
+Remove-Item Env:EZTRACK_BUNDLE_ENV
+```
+
+Copy `ez-track.exe` from the build folder to a new `dist\v.X.Y\EZ-Track.exe`.
+This builds the database login into the file, so it needs no `.env` and ignores
+any it finds. Anyone who has the file can extract the password: never share or
+upload it. If the password changes, build a new release. Without the variable,
+the login is left out and `.env` is read as above.
 
 **Saving in the window writes
 to the database named there.**
@@ -24,6 +34,7 @@ to the database named there.**
 | `src/places.rs` | Place-name suggestions |
 | `src/store.rs` | The loaded data, and the thread that talks to the database |
 | `src/ui/` | The window: one file per screen, plus shared widgets and colours |
+| `src/names.rs` | Tidies place names before they are saved, and matches spellings of the same place |
 | `src/config.rs` | Settings from `.env` (same names as the CLI) |
 
 ## Fonts

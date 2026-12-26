@@ -470,7 +470,7 @@ async fn the_background_thread_loads_and_saves() {
         panic!("could not save")
     };
     assert_eq!((data.day(day).len(), data.days.len()), (1, 1));
-    assert_eq!(data.places.find("clementi"), Some("Clementi"));
+    assert_eq!(data.places.all.find("clementi"), Some("Clementi"));
     assert_eq!(data.recent_routes(5), [ride("Clementi", "Dover", "0.99")]);
 
     // The same save again is refused, and the reply carries the current trips.

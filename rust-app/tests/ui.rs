@@ -72,6 +72,10 @@ struct Window {
 
 impl Window {
     fn open() -> Window {
+        Window::open_with(sample())
+    }
+
+    fn open_with(data: Data) -> Window {
         let _turn = std::env::var_os("EZTRACK_SHOTS")
             .map(|_| ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner));
         let (request_tx, requests) = tokio_mpsc::unbounded_channel();
@@ -93,7 +97,7 @@ impl Window {
             _turn,
         };
         assert!(matches!(w.requests.try_recv(), Ok(Request::Load)));
-        w.reply(Reply::Loaded(Ok(sample())));
+        w.reply(Reply::Loaded(Ok(data)));
         w
     }
 
@@ -217,7 +221,7 @@ fn a_new_place_is_only_added_after_a_yes() {
     w.click("Add");
     assert!(w.sees("is a new place. Did you mean Clementi?") && w.sees("0 trips"));
     w.shot("log-new-place");
-    w.click("Yes, use it");
+    w.click("Keep as typed");
     assert!(w.sees("1 trip · $1.00"));
 }
 
@@ -562,6 +566,42 @@ fn the_dashboard_adds_up_and_filters_by_year() {
     assert!(w.sees("Monthly spending, 2026") && w.sees("Daily spending, 2026"));
 }
 
+#[test]
+fn the_dashboard_tiles_follow_the_year() {
+    let trips = [
+        ("2026-12-03", "91"),
+        ("2027-01-02", "5"), // still the December cycle
+        ("2027-01-03", "20"),
+    ];
+    let trips = trips.into_iter().enumerate().map(|(i, (date, fare))| Trip {
+        id: i as i32,
+        number: i + 1,
+        date: d(date),
+        details: ride(Mode::Bus, "Clementi", "Dover", fare),
+        created_at: None,
+    });
+    let mut w = Window::open_with(Data::new(trips.collect(), Vec::new()));
+    w.click("Dashboard");
+    let tiles = |w: &Window, values: [&str; 5]| {
+        for value in values {
+            let found = w.h.query_all_by_label(value).count();
+            assert!(found > 0, "no tile shows {value}");
+        }
+        assert!(w.sees("$96.00 / $81.00"), "this cycle never changes");
+    };
+    tiles(&w, ["$116.00", "$15.00", "1 / 2", "3", "$58.00"]);
+    for (year, values) in [
+        ("2026", ["$91.00", "$15.00", "1 / 1", "1", "$96.00"]),
+        ("2027", ["$25.00", "$0.00", "0 / 1", "2", "$20.00"]),
+        ("All years", ["$116.00", "$15.00", "1 / 2", "3", "$58.00"]),
+    ] {
+        w.h.get_by_role_and_label(Role::ComboBox, "Year").click();
+        w.h.run();
+        w.click(year);
+        tiles(&w, values);
+    }
+}
+
 /// Three years of made-up trips with two periods, to see the charts full.
 fn three_years() -> Data {
     let mut trips = Vec::new();
@@ -616,6 +656,12 @@ fn the_dashboard_copes_with_years_of_trips() {
     w.h.run();
     assert!(w.sees("last 12 cycles"));
     w.shot("dashboard-full");
+    w.h.get_by_role_and_label(Role::ComboBox, "Year").click();
+    w.h.run();
+    w.click("2025");
+    w.h.set_size([1000.0, 820.0].into());
+    w.h.run();
+    w.shot("dashboard-year-narrow");
     w.click("Import and export");
     w.shot("export-full");
 }
@@ -668,4 +714,70 @@ fn a_failed_load_can_be_retried() {
     assert!(w.sees("DB_HOST is not set"));
     w.click("Try again");
     assert!(matches!(w.requests.try_recv(), Ok(Request::Load)));
+}
+
+#[test]
+fn only_places_of_the_chosen_mode_are_offered() {
+    let mut w = Window::open();
+    let offered =
+        |w: &Window, name: &str| w.h.query_all_by_role_and_label(Role::Button, name).count() > 0;
+    w.h.get_by_role_and_label(Role::TextInput, "From").focus();
+    w.h.run();
+    for name in ["Clementi", "Dover", "Buona Vista", "SIM"] {
+        assert!(offered(&w, name), "{name} is a bus stop");
+    }
+    w.shot("log-bus-places");
+    w.click("Train");
+    w.h.get_by_role_and_label(Role::TextInput, "From").focus();
+    w.h.run();
+    assert!(offered(&w, "Dover") && offered(&w, "Buona Vista"));
+    assert!(!offered(&w, "Clementi") && !offered(&w, "SIM"));
+}
+
+#[test]
+fn a_typo_can_be_fixed_with_one_click() {
+    let mut w = Window::open();
+    for (field, text) in [("From", "Clemnti"), ("To", "Dover"), ("Fare", "1")] {
+        w.type_in(field, text);
+    }
+    w.click("Add");
+    w.click("Use Clementi");
+    assert!(w.sees("1 trip · $1.00"));
+    w.click("Save day");
+    assert_eq!(froms(&w.saved_day().2), ["Clementi"]);
+}
+
+#[test]
+fn today_goes_back_to_the_current_date() {
+    let mut w = Window::open();
+    for _ in 0..3 {
+        w.click("<");
+    }
+    assert!(w.sees("Tue 22-12-2026"));
+    w.click("Today");
+    assert!(w.sees("Fri 25-12-2026") && !w.sees("Tue 22-12-2026"));
+}
+
+#[test]
+fn a_long_place_list_scrolls_with_the_arrow_keys() {
+    let trips = (1..=60).map(|n| Trip {
+        id: n,
+        number: n as usize,
+        date: d("2026-12-20"),
+        details: ride(Mode::Bus, &format!("Stop {n:02}"), "Dover", "1"),
+        created_at: None,
+    });
+    let mut w = Window::open_with(Data::new(trips.collect(), Vec::new()));
+    w.type_in("From", "stop");
+    for _ in 0..30 {
+        w.key(Key::ArrowDown);
+    }
+    w.shot("log-long-list");
+    let line = w.h.get_by_role_and_label(Role::Button, "Stop 31").rect();
+    let field = w.h.get_by_role_and_label(Role::TextInput, "From").rect();
+    assert!(line.top() >= field.bottom() && line.bottom() <= field.bottom() + 250.0);
+    assert!(w.sees("Add \"stop\" as a new place"));
+    w.key(Key::Enter);
+    let value = w.h.get_by_role_and_label(Role::TextInput, "From").value();
+    assert_eq!(value.as_deref(), Some("Stop 31"));
 }

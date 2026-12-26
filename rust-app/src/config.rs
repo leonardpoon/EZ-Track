@@ -39,9 +39,13 @@ const KEYS: [&str; 7] = [
     "DB_SSL_CA",
 ];
 
+/// The `.env` built into a release made with `EZTRACK_BUNDLE_ENV`; otherwise empty.
+const BUNDLED: &str = include_str!(concat!(env!("OUT_DIR"), "/bundled.env"));
+
 impl DbConfig {
-    /// Uses the first `.env` found in the current folder, its parent, the
-    /// program's folder or its parent. Real environment variables win over the file.
+    /// Uses the built-in login if there is one. Otherwise uses the first `.env`
+    /// found in the current folder, its parent, the program's folder or its
+    /// parent. Real environment variables win over both.
     pub fn load() -> Result<DbConfig> {
         let mut folders = Vec::new();
         if let Ok(cwd) = env::current_dir() {
@@ -53,7 +57,13 @@ impl DbConfig {
             folders.extend(exe.ancestors().skip(1).take(2).map(PathBuf::from));
         }
         let mut values = HashMap::new();
-        if let Some(path) = folders.iter().map(|f| f.join(".env")).find(|p| p.is_file()) {
+        if !BUNDLED.is_empty() {
+            let bad = |_| Error::Config("the built-in login is not valid".into());
+            for item in dotenvy::from_read_iter(BUNDLED.as_bytes()) {
+                let (key, value) = item.map_err(bad)?;
+                values.insert(key, value);
+            }
+        } else if let Some(path) = folders.iter().map(|f| f.join(".env")).find(|p| p.is_file()) {
             let bad = |_| Error::Config(format!("{} is not a valid .env file", path.display()));
             for item in dotenvy::from_path_iter(&path).map_err(bad)? {
                 let (key, value) = item.map_err(bad)?;

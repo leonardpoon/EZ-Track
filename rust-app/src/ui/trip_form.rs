@@ -6,9 +6,13 @@ use eframe::egui::{self, Id, Key, Modifiers, Order, Response, Stroke, TextEdit, 
 use rust_decimal::Decimal;
 
 use super::theme::{P, muted};
-use super::widgets::{cell, columns, mode_toggle, primary, small};
+use super::widgets::{cell, mode_toggle, primary, small};
 use crate::model::{Mode, TripDetails};
-use crate::places::Places;
+use crate::names;
+use crate::places::{PlaceBook, Places};
+
+/// The fare is the number to get right, so it is drawn larger.
+pub const FARE_SIZE: f32 = 18.0;
 
 pub struct TripForm {
     id: Id,
@@ -18,8 +22,8 @@ pub struct TripForm {
     fare: String,
     error: Option<String>,
     /// Waiting for a yes to "is this right?".
-    asking: Option<(TripDetails, String)>,
-    /// New places the user has already said yes to, in lower case.
+    asking: Option<Question>,
+    /// New places the user has already said yes to, as `names::key`.
     approved: HashSet<String>,
     focus: Option<Field>,
 }
@@ -29,6 +33,13 @@ enum Field {
     From,
     To,
     Fare,
+}
+
+struct Question {
+    details: TripDetails,
+    text: String,
+    /// Known places that were probably meant.
+    fixes: Vec<(Field, String)>,
 }
 
 pub enum FormEvent {
@@ -82,16 +93,16 @@ impl TripForm {
     }
 
     /// Checks the fields. Sets `error` or `asking` when there is no trip yet.
-    fn submit(&mut self, places: &Places) -> Option<TripDetails> {
+    fn submit(&mut self, book: &PlaceBook) -> Option<TripDetails> {
         self.asking = None;
         self.error = None;
-        let known = |text: &str| places.find(text).unwrap_or(text.trim()).to_string();
-        let details = TripDetails {
+        let places = book.of(self.mode);
+        let details = book.tidy(&TripDetails {
             mode: self.mode,
-            from: known(&self.from),
-            to: known(&self.to),
+            from: self.from.clone(),
+            to: self.to.clone(),
             fare: Decimal::ZERO,
-        };
+        });
         let checked = details
             .validated()
             .and_then(|details| match parse_money(&self.fare) {
@@ -108,10 +119,19 @@ impl TripForm {
             }
         };
         let mut questions = Vec::new();
-        for name in [&details.from, &details.to] {
-            if places.find(name).is_none() && !self.approved.contains(&name.to_lowercase()) {
-                let hint = places.guess(name).map(|g| format!(" Did you mean {g}?"));
-                let question = format!("\"{name}\" is a new place.{}", hint.unwrap_or_default());
+        let mut fixes = Vec::new();
+        for (field, name) in [(Field::From, &details.from), (Field::To, &details.to)] {
+            if places.find(name).is_none() && !self.approved.contains(&names::key(name)) {
+                let mut question = if book.all.find(name).is_some() {
+                    let mode = self.mode.as_str();
+                    format!("\"{name}\" has not been used for a {mode} trip before.")
+                } else {
+                    format!("\"{name}\" is a new place.")
+                };
+                if let Some(guess) = places.guess(name) {
+                    question += &format!(" Did you mean {guess}?");
+                    fixes.push((field, guess));
+                }
                 if !questions.contains(&question) {
                     questions.push(question);
                 }
@@ -123,23 +143,28 @@ impl TripForm {
         if questions.is_empty() {
             return Some(details);
         }
-        self.asking = Some((details, questions.join(" ")));
+        self.asking = Some(Question {
+            details,
+            text: questions.join(" "),
+            fixes,
+        });
         None
     }
 
-    /// Everything on one line, with the buttons at the end.
+    /// Everything on one line, with the buttons at the end. `lay` splits the
+    /// line into mode, From, To, fare and buttons.
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        places: &Places,
+        places: &PlaceBook,
         action: &str,
         cancel: bool,
+        lay: impl Fn(egui::Rect) -> [egui::Rect; 5],
     ) -> Option<FormEvent> {
         let mut cancelled = false;
-        let buttons = if cancel { 130.0 } else { 60.0 };
         let (row, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
-        let [mode, from, to, fare, end] = columns(row, [112.0, 0.0, 0.0, 70.0, buttons]);
+        let [mode, from, to, fare, end] = lay(row);
         let (changed, mut submit) = self.boxes(ui, places, [mode, from, to, fare]);
         cell(ui, end, |ui| {
             submit |= small(ui, action, true).clicked();
@@ -155,7 +180,7 @@ impl TripForm {
     pub fn show_stacked(
         &mut self,
         ui: &mut Ui,
-        places: &Places,
+        places: &PlaceBook,
         action: &str,
         ready: bool,
     ) -> Option<FormEvent> {
@@ -181,9 +206,10 @@ impl TripForm {
     }
 
     /// Draws the mode, From, To and Fare boxes. Returns (changed, Enter in Fare).
-    fn boxes(&mut self, ui: &mut Ui, places: &Places, rects: [egui::Rect; 4]) -> (bool, bool) {
+    fn boxes(&mut self, ui: &mut Ui, book: &PlaceBook, rects: [egui::Rect; 4]) -> (bool, bool) {
         let [mode, from, to, fare] = rects;
         let mut changed = cell(ui, mode, |ui| mode_toggle(ui, &mut self.mode));
+        let places = book.of(self.mode);
         // Wait for the mouse button: letting go of it outside a box ends its focus.
         let mouse_busy = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
         let focus = if mouse_busy { None } else { self.focus.take() };
@@ -198,7 +224,7 @@ impl TripForm {
             });
             changed |= outcome.changed;
             if outcome.approved {
-                self.approved.insert(text.trim().to_lowercase());
+                self.approved.insert(names::key(text));
             }
             if outcome.picked {
                 self.focus = Some(if field == Field::From {
@@ -213,6 +239,7 @@ impl TripForm {
         cell(ui, fare, |ui| {
             let edit = TextEdit::singleline(&mut self.fare)
                 .id(self.id.with("Fare"))
+                .font(egui::FontId::proportional(FARE_SIZE))
                 .hint_text("Fare");
             let response = text_field(ui, edit, "Fare");
             if focus == Some(Field::Fare) {
@@ -228,7 +255,7 @@ impl TripForm {
     fn finish(
         &mut self,
         ui: &mut Ui,
-        places: &Places,
+        places: &PlaceBook,
         changed: bool,
         submit: bool,
     ) -> Option<FormEvent> {
@@ -243,11 +270,27 @@ impl TripForm {
         if let Some(error) = &self.error {
             ui.label(egui::RichText::new(error).color(P.under_text));
         }
-        if let Some((details, question)) = &self.asking {
+        let mut fix = None;
+        if let Some(Question {
+            details,
+            text,
+            fixes,
+        }) = &self.asking
+        {
             let mut answer = None;
             ui.horizontal_wrapped(|ui| {
-                ui.label(question);
-                if small(ui, "Yes, use it", true).clicked() {
+                ui.label(text);
+                for (field, name) in fixes {
+                    if small(ui, &format!("Use {name}"), true).clicked() {
+                        fix = Some((*field, name.clone()));
+                    }
+                }
+                let yes = if fixes.is_empty() {
+                    "Yes, use it"
+                } else {
+                    "Keep as typed"
+                };
+                if small(ui, yes, true).clicked() {
                     answer = Some(true);
                 }
                 if small(ui, "No, change it", true).clicked() {
@@ -257,7 +300,7 @@ impl TripForm {
             match answer {
                 Some(true) => {
                     self.approved
-                        .extend([details.from.to_lowercase(), details.to.to_lowercase()]);
+                        .extend([names::key(&details.from), names::key(&details.to)]);
                     event = Some(FormEvent::Submit(details.clone()));
                     self.asking = None;
                 }
@@ -267,6 +310,14 @@ impl TripForm {
                 }
                 None => {}
             }
+        }
+        if let Some((field, name)) = fix {
+            if field == Field::From {
+                self.from = name;
+            } else {
+                self.to = name;
+            }
+            event = self.submit(places).map(FormEvent::Submit);
         }
         if self.focus.is_some() {
             ui.ctx().request_repaint();
@@ -312,6 +363,9 @@ pub struct PlaceOutcome {
     approved: bool,
 }
 
+/// Eight lines; the rest scroll.
+const LIST_HEIGHT: f32 = 240.0;
+
 /// A text box with place suggestions under it.
 pub fn place_field(
     ui: &mut Ui,
@@ -353,15 +407,18 @@ pub fn place_field(
         .unwrap_or_default();
     let mut list = options(text);
     let mut chosen = None;
+    let mut moved = false;
     if ui.memory(|m| m.has_focus(id)) && !closed && !list.is_empty() {
         at = at.min(list.len() - 1);
         // Taken before the text box sees them, so Enter does not leave the field.
         ui.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 at = (at + 1) % list.len();
+                moved = true;
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
                 at = (at + list.len() - 1) % list.len();
+                moved = true;
             }
             if i.consume_key(Modifiers::NONE, Key::Enter) {
                 chosen = Some(at);
@@ -402,7 +459,7 @@ pub fn place_field(
         && !list.is_empty()
         && chosen.is_none()
     {
-        egui::Area::new(id.with("popup"))
+        let popup = egui::Area::new(id.with("popup"))
             .order(Order::Foreground)
             .fixed_pos(response.rect.left_bottom() + vec2(0.0, 2.0))
             .constrain(true)
@@ -412,18 +469,39 @@ pub fn place_field(
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.set_width(response.rect.width().max(240.0));
-                        for (i, (value, note, new)) in list.iter().enumerate() {
-                            let label = if *new {
-                                format!("Add \"{value}\" as a new place")
-                            } else {
-                                value.clone()
-                            };
-                            if suggestion_line(ui, &label, note, i == at) {
-                                chosen = Some(i);
+                        // A bar beside the lines, so using it never picks one.
+                        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                        let known = list.iter().filter(|(_, _, new)| !new).count();
+                        egui::ScrollArea::vertical()
+                            .id_salt("places")
+                            .max_height(LIST_HEIGHT)
+                            .min_scrolled_height(LIST_HEIGHT)
+                            .show(ui, |ui| {
+                                for (i, (value, note, _)) in list[..known].iter().enumerate() {
+                                    let on = i == at;
+                                    if suggestion_line(ui, value, note, on, on && moved) {
+                                        chosen = Some(i);
+                                    }
+                                }
+                            });
+                        // Always in view, under the list.
+                        if let Some((value, note, _)) = list.get(known) {
+                            let label = format!("Add \"{value}\" as a new place");
+                            if suggestion_line(ui, &label, note, at == known, false) {
+                                chosen = Some(known);
                             }
                         }
                     });
             });
+        // Pressing the scroll bar must not close the list.
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        if chosen.is_none()
+            && response.lost_focus()
+            && ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+            && pointer.is_some_and(|p| popup.response.rect.contains(p))
+        {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
     }
     if let Some((value, _, new)) = chosen.and_then(|i| list.get(i)) {
         outcome.changed |= text != value;
@@ -438,10 +516,13 @@ pub fn place_field(
 }
 
 /// True as soon as the mouse goes down on it, before the text box loses focus.
-fn suggestion_line(ui: &mut Ui, label: &str, note: &str, highlighted: bool) -> bool {
+fn suggestion_line(ui: &mut Ui, label: &str, note: &str, highlighted: bool, reveal: bool) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if reveal {
+        response.scroll_to_me(None);
+    }
     if highlighted || response.hovered() {
         ui.painter().rect_filled(rect, 0.0, P.tint);
         if highlighted {
@@ -457,10 +538,12 @@ fn suggestion_line(ui: &mut Ui, label: &str, note: &str, highlighted: bool) -> b
         ui.add(egui::Label::new(label).truncate())
     });
     super::widgets::cell_right(ui, inner, |ui| ui.label(muted(note).size(12.0)));
+    // Lines scrolled out of view cannot be pressed.
+    let seen = rect.intersect(ui.clip_rect());
     response.clicked()
         || ui.input(|i| {
             i.pointer.primary_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+                && i.pointer.interact_pos().is_some_and(|p| seen.contains(p))
         })
 }
 
@@ -469,7 +552,7 @@ mod tests {
     use super::*;
     use crate::model::Trip;
 
-    fn places() -> Places {
+    fn places() -> PlaceBook {
         let details = TripDetails {
             mode: Mode::Bus,
             from: "Clementi".into(),
@@ -477,7 +560,7 @@ mod tests {
             fare: 1.into(),
         };
         let date = "2026-01-01".parse().unwrap();
-        Places::new(&[Trip {
+        PlaceBook::new(&[Trip {
             id: 1,
             number: 1,
             date,
@@ -528,7 +611,7 @@ mod tests {
             typo.asking
                 .as_ref()
                 .unwrap()
-                .1
+                .text
                 .contains("Did you mean Clementi?")
         );
         typo.approved.insert("clemnti".into());
@@ -536,6 +619,6 @@ mod tests {
 
         let mut same = form("Siglap", "siglap", "1.19");
         assert!(same.submit(&places()).is_none());
-        assert!(same.asking.unwrap().1.contains("Same station"));
+        assert!(same.asking.unwrap().text.contains("Same station"));
     }
 }

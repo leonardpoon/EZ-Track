@@ -62,7 +62,10 @@ pub fn months_by_year(trips: &[Trip]) -> BTreeMap<i32, [Option<Decimal>; 12]> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overall {
+    /// Every trip in the range: a calendar year, or everything.
     pub totals: Totals,
+    /// Spending in the cycles below, which can reach into the next year.
+    cycle_spent: Decimal,
     /// How far each covered cycle went past its target, added up.
     pub saved: Decimal,
     pub covered: usize,
@@ -70,18 +73,26 @@ pub struct Overall {
 }
 
 impl Overall {
-    pub fn new(history: &[CycleSummary], trips: &[Trip]) -> Overall {
-        let covered = || history.iter().filter(|c| c.profit() >= Decimal::ZERO);
+    /// `trips` are the ones to total. With a year, only cycles that start in it
+    /// count, each one whole.
+    pub fn new(history: &[CycleSummary], trips: &[Trip], year: Option<i32>) -> Overall {
+        let cycles = || {
+            let starts = |c: &&CycleSummary| year.is_none_or(|y| c.cycle.start.year() == y);
+            history.iter().filter(starts)
+        };
+        let covered = || cycles().filter(|c| c.profit() >= Decimal::ZERO);
         Overall {
             totals: trips.iter().collect(),
+            cycle_spent: cycles().map(|c| c.totals.spent).sum(),
             saved: covered().map(CycleSummary::profit).sum(),
             covered: covered().count(),
-            cycles: history.len(),
+            cycles: cycles().count(),
         }
     }
 
+    /// Spending per cycle.
     pub fn average(&self) -> Decimal {
-        let average = self.totals.spent / Decimal::from(self.cycles.max(1));
+        let average = self.cycle_spent / Decimal::from(self.cycles.max(1));
         average.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
     }
 }
@@ -137,13 +148,37 @@ mod tests {
             trip("2026-12-03", Mode::Bus, "A", "20"),   // 61 short
             trip("2027-01-03", Mode::Train, "A", "81"), // exactly covered
         ];
-        let overall = Overall::new(&history(&trips, &CycleCalendar::new(&[])), &trips);
+        let overall = Overall::new(&history(&trips, &CycleCalendar::new(&[])), &trips, None);
         assert_eq!(
             (overall.saved, overall.covered, overall.cycles),
             (10.into(), 2, 3)
         );
         assert_eq!(overall.average(), 64.into());
         assert_eq!(Overall::default().average(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn a_year_totals_calendar_trips_but_whole_cycles() {
+        let trips = [
+            trip("2026-12-03", Mode::Bus, "A", "91"),
+            trip("2027-01-02", Mode::Bus, "A", "5"), // still the December cycle
+            trip("2027-01-03", Mode::Train, "A", "20"),
+        ];
+        let history = history(&trips, &CycleCalendar::new(&[]));
+        let figures = |trips: &[Trip], year| {
+            let o = Overall::new(&history, trips, year);
+            let money = [o.totals.spent, o.saved, o.average()].map(|m| m.normalize().to_string());
+            (money.join(" "), o.totals.trips(), o.covered, o.cycles)
+        };
+        assert_eq!(
+            figures(&trips[..1], Some(2026)),
+            ("91 15 96".into(), 1, 1, 1)
+        );
+        assert_eq!(
+            figures(&trips[1..], Some(2027)),
+            ("25 0 20".into(), 2, 0, 1)
+        );
+        assert_eq!(figures(&trips, None), ("116 15 58".into(), 3, 1, 2));
     }
 
     #[test]

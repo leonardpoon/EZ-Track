@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 
 use crate::error::{Result, invalid};
+use crate::names;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -39,13 +40,13 @@ impl TripDetails {
     /// True for a trip that ends where it began. That is allowed (it costs the
     /// base fare) but rare, so the window asks "is this right?" first.
     pub fn same_place(&self) -> bool {
-        self.from.trim().to_lowercase() == self.to.trim().to_lowercase()
+        names::key(&self.from) == names::key(&self.to)
     }
 
-    /// Trims the place names and checks every rule for a new or changed trip.
+    /// Cleans the place names and checks every rule for a new or changed trip.
     pub fn validated(&self) -> Result<TripDetails> {
-        let from = self.from.trim();
-        let to = self.to.trim();
+        let from = names::clean(&self.from);
+        let to = names::clean(&self.to);
         if from.is_empty() || to.is_empty() {
             return invalid("Enter both a From and a To place.");
         }
@@ -59,8 +60,8 @@ impl TripDetails {
         check_money(self.fare, "The fare")?;
         Ok(TripDetails {
             mode: self.mode,
-            from: from.into(),
-            to: to.into(),
+            from,
+            to,
             fare: self.fare,
         })
     }

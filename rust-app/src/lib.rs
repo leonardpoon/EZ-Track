@@ -7,6 +7,7 @@ pub mod error;
 pub mod files;
 pub mod insights;
 pub mod model;
+pub mod names;
 pub mod places;
 pub mod settings;
 pub mod store;

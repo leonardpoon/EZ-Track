@@ -162,7 +162,7 @@ impl RepeatDay {
                         let original = data.day_entries(*date);
                         let copies = trips.iter().map(|t| DayEntry {
                             id: None,
-                            details: t.details.clone(),
+                            details: data.places.tidy(&t.details),
                         });
                         let entries = original.iter().cloned().chain(copies).collect();
                         DayChange {

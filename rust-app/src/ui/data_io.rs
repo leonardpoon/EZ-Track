@@ -115,7 +115,10 @@ impl ImportExport {
         self.busy = None;
         match event {
             FileEvent::Cancelled => {}
-            FileEvent::Opened(path, Ok(book)) => {
+            FileEvent::Opened(path, Ok(mut book)) => {
+                for trip in &mut book.trips {
+                    trip.details = data.places.tidy(&trip.details);
+                }
                 self.import_error = None;
                 self.import = Some(Import {
                     name: path

@@ -13,7 +13,7 @@ use crate::cycles::CycleCalendar;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::model::{DayChange, DayEntry, NewTrip, Period, PeriodDetails, Trip, TripDetails};
-use crate::places::Places;
+use crate::places::PlaceBook;
 use crate::summary::{CycleSummary, history};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub struct Data {
     /// Oldest first.
     pub periods: Vec<Period>,
     pub calendar: CycleCalendar,
-    pub places: Places,
+    pub places: PlaceBook,
     /// Days that have trips, newest first.
     pub days: Vec<DayTotal>,
     /// Cycles that have trips, oldest first.
@@ -57,7 +57,7 @@ impl Data {
             history: history(&trips, &calendar),
             periods,
             calendar,
-            places: Places::new(&trips),
+            places: PlaceBook::new(&trips),
             days,
             trips,
         }
@@ -91,8 +91,9 @@ impl Data {
             if routes.len() == limit {
                 break;
             }
-            if !routes.contains(&trip.details) {
-                routes.push(trip.details.clone());
+            let route = self.places.tidy(&trip.details);
+            if !routes.contains(&route) {
+                routes.push(route);
             }
         }
         routes

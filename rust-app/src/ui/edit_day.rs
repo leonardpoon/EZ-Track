@@ -338,7 +338,11 @@ fn form_row(ui: &mut Ui, editor: &mut Editor, data: &Data) {
         "Done"
     };
     let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 2));
-    let shown = frame.show(ui, |ui| form.show(ui, &data.places, label, true));
+    let shown = frame.show(ui, |ui| {
+        form.show(ui, &data.places, label, true, |row| {
+            columns(row, [108.0, 0.0, 0.0, 110.0, 130.0])
+        })
+    });
     dashed_outline(ui, shown.response.rect);
     match shown.inner {
         Some(FormEvent::Submit(details)) => {
